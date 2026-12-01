@@ -2,7 +2,7 @@
 
 Status labels are defined in the [documentation index](./README.md).
 
-### Header and Body Parsing — Implemented
+## Header and Body Parsing — Implemented
 
 Full article parsing should occur after a successful multiline response:
 

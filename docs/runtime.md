@@ -64,6 +64,9 @@ Command-line entry points:
   list, and prints thread summaries with unread counts. `--flat` prints the
   article number and subject of each overview row instead. Control
   characters in server text are printed as U+FFFD.
+* `--group <name> --article <number>` fetches, decodes, and prints one
+  article, marks it read only after the output has been flushed
+  successfully, and then saves newsrc atomically.
 * `--group <name> --thread-root <number>` opens the first unread article in a
   loaded thread, falling back to its first article when all are read. It
   reports an explicit error if the requested root is outside the loaded

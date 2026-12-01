@@ -38,17 +38,12 @@ including `Esc`, does nothing.
   subject or `Esc` aborts like `q`.
 * `q` returns to the end-of-article prompt without posting.
 
-Ctrl-C exits the program from both prompts (see [Ctrl-C](#ctrl-c)).
+Ctrl-C exits the program from both prompts (see [Ctrl-C](#ctrl-c--implemented)).
 
 After `n`, or `y` and a subject, the flow continues with the
-[posting check](#posting-check) exactly as for `F`.
+[posting check](#posting-check--implemented) exactly as for `F`.
 
-## Default Editor
-
-If the editor is not specified in the config file or environment, it
-shall default to `vim`.
-
-## Posting Check
+## Posting Check — Implemented
 
 Upon hitting `F`, or after the `f` prompts, first check that posting is
 allowed. Each of the following refuses posting with its own message:
@@ -69,7 +64,7 @@ end-of-article prompt.
 A `201` reply to `MODE READER` also counts as the server not allowing
 posting, and a `200` reply allows it.
 
-## Warning Screen
+## Warning Screen — Implemented
 
 If posting is allowed, the user will be presented with these three
 paragraphs of warning text. The first paragraph, about the attribution,
@@ -121,10 +116,12 @@ warning screen:
 <group> is moderated; your article will be mailed to the moderator.
 ```
 
-## The Composing Process
+## The Composing Process — Implemented
 
 A temporary file containing the following headers and content should be
-constructed and brought up in the editor.
+constructed and brought up in the editor (the `editor` setting in
+[persistence.md](./persistence.md), overridden by
+[environment variables](./environment.md)).
 
 The file is created in `$TMPDIR` (falling back to the platform temporary
 directory) with a random name ending in `.txt`, and with permissions
@@ -240,7 +237,7 @@ empty body:
 * `Subject` is the typed subject as given, with no `Re:` added.
 * There is no `References` header (see [References](#references)).
 
-## After the Editor Exits
+## After the Editor Exits — Implemented
 
 All of the following are drawn on a cleared alternate screen. The
 terminal leaves the alternate screen and raw mode while the editor runs
@@ -256,7 +253,7 @@ and restores them afterward.
   show the menu chosen by the header check.
 * Otherwise, run the header check and show the menu it selects.
 
-## Follow-up headers
+## Follow-up headers — Implemented
 
 First read the headers from the temporary composition file. Header lines
 that begin with whitespace continue the previous header (folding). Ignore
@@ -361,7 +358,7 @@ Content-Transfer-Encoding: 8bit
 
 Later we might make that more dynamic or configurable.
 
-## Header sanity/error check
+## Header sanity/error check — Implemented
 
 The composition is checked for correctness and completeness:
 
@@ -401,12 +398,11 @@ ERROR: the article body is not valid UTF-8.
 Then proceed to the finalization menu, the content of which will vary
 based on the success or failure of the sanity check.
 
-## Sending
+## Sending — Implemented
 
-The article is sent with `POST` as described in [nntp.md](./nntp.md).
-Lines are sent with CRLF line endings; a trailing CR in an LF-terminated
-file is not doubled. Any line beginning with `.` has an extra `.` added
-(dot-stuffing).
+The article is sent with `POST`, framed as described in
+[nntp.md](./nntp.md#posting--implemented). A trailing CR in an LF-terminated
+composition file is not doubled.
 
 On success (`240`), the user returns to the end-of-article prompt.
 
@@ -416,7 +412,7 @@ response text, with control characters replaced and limited to one line.
 Resending uses the same `Message-ID`. POST is never retried
 automatically.
 
-## Finalization Menu
+## Finalization Menu — Implemented
 
 ### If All Headers are Correct and Complete
 
@@ -467,7 +463,7 @@ Pressing `s` in this case should have no effect.
 
 This menu is also shown after the editor exits with a non-zero status.
 
-## Ctrl-C
+## Ctrl-C — Implemented
 
 Ctrl-C exits the program from any screen, including the posting
 screens. It behaves like quitting with `Esc` from the reader: newsrc is

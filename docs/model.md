@@ -139,7 +139,7 @@ Persistent subscription and read-range state is specified in
 
 ### Session operations — In progress
 
-Session state should be changed through explicit operations rather than directly by protocol or rendering code. Loading overview metadata updates the in-memory group/article/thread view but never updates read ranges. Marking an article read is a separate explicit operation keyed by group and server article number; it preserves an existing subscription marker and creates a new entry as unsubscribed rather than implicitly subscribing a group. Current operations include `SessionState::load_overview`, `load_articles`, `mark_article_read`, `mark_threads_read` (mark every loaded article in the threads containing the given articles read, for `J`), and `catch_up` (mark a whole group read; see [catching up](./persistence.md#catching-up--implemented)), and `group_loader::load_group_threads`. Planned ones include subscribing and unsubscribing, and loading older ranges.
+Session state should be changed through explicit operations rather than directly by protocol or rendering code. Loading overview metadata updates the in-memory group/article/thread view but never updates read ranges. Marking an article read is a separate explicit operation keyed by group and server article number; it preserves an existing subscription marker and creates a new entry as unsubscribed rather than implicitly subscribing a group. Current operations include `SessionState::load_overview`, `load_articles`, `unload_article` (forget an article the server no longer has), `mark_article_read`, `mark_articles_read`, `mark_threads_read` (mark every loaded article in the threads containing the given articles read, for `J`), and `catch_up` (mark a whole group read; see [catching up](./persistence.md#catching-up--implemented)), and `group_loader::load_group_threads`. Subscribing is a newsrc operation (see [subscribing](./persistence.md#subscribing--implemented)). Planned ones include unsubscribing and loading older ranges.
 
 Article and thread objects must not be written to disk. The newsrc file is the only article-related persistent state and stores subscription and read ranges only. Article bodies, decoded text, headers, overview rows, and thread structures are discarded when the application instance exits.
 
@@ -150,8 +150,6 @@ Within one session, an article may be retained in memory for navigation or de-du
 Read state is derived from `NewsrcState.read_ranges` and the current server number for each article in a group. An article selected for reading but not yet rendered should not be marked read merely by loading metadata.
 
 An article is marked read only after it has been selected and presented in article view, by an explicit mark-read operation, or when the server reports that it no longer exists (see [screens.md](./screens.md)). This timing should be deterministic and testable.
-
-The initial command-line article view accepts `--group <name> --article <number>`. It retrieves headers and body, renders the article, and marks it read only after the terminal output has been flushed successfully. The updated newsrc is then saved atomically.
 
 ### Pagination State — In progress
 

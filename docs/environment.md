@@ -15,7 +15,7 @@ variables in this preferred order:
 2. `EDITOR`
 
 If neither is set, the config file's `editor` key is used, then the
-default `vim` (see [posting.md](./posting.md)).
+default `vim` (see [persistence.md](./persistence.md)).
 
 The app should look for the organization in the following environment
 variables in this preferred order:
