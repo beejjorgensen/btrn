@@ -319,16 +319,30 @@ fn link_children(tree: &mut ThreadTree) {
         }
     }
 
+    // The lowest article number at or below each node, computed children
+    // first in one traversal from the roots, so deep threads stay linear.
+    // Parent links are acyclic; a node a corrupt tree left unreachable just
+    // gets no entry.
     let mut lowest: HashMap<ThreadRef, u64> = HashMap::new();
-    for number in tree.nodes.keys() {
-        let mut current = Some(ThreadRef::Article(*number));
-        for _ in 0..=all.len() {
-            let Some(node) = current else {
-                break;
+    let mut pending = roots
+        .iter()
+        .map(|root| (root.clone(), false))
+        .collect::<Vec<_>>();
+    while let Some((node, children_done)) = pending.pop() {
+        let below = children.get(&node).map_or(&[][..], Vec::as_slice);
+        if children_done {
+            let own = match &node {
+                ThreadRef::Article(number) => Some(*number),
+                ThreadRef::Missing(_) => None,
             };
-            let entry = lowest.entry(node.clone()).or_insert(*number);
-            *entry = (*entry).min(*number);
-            current = tree.parent(&node);
+            let lowest_child = below.iter().filter_map(|child| lowest.get(child).copied());
+            if let Some(min) = own.into_iter().chain(lowest_child).min() {
+                lowest.insert(node, min);
+            }
+        } else {
+            // Popped after every child below it has been finished.
+            pending.push((node, true));
+            pending.extend(below.iter().map(|child| (child.clone(), false)));
         }
     }
     let sort_key = |node: &ThreadRef| match node {
@@ -431,6 +445,26 @@ mod tests {
         assert_eq!(tree.nodes[&2].parent, Some(1));
         assert_eq!(tree.nodes[&3].parent, None);
         assert!(tree.issues.is_empty());
+    }
+
+    #[test]
+    fn a_very_deep_reply_chain_builds_in_linear_time() {
+        // Each article replies to the one before; the first replies to an
+        // unloaded root. Ordering children by walking from every article up
+        // to its root took minutes at this depth.
+        const DEPTH: u64 = 20_000;
+        let ids = (0..=DEPTH)
+            .map(|number| format!("<m{number}@x>").into_bytes())
+            .collect::<Vec<_>>();
+        let tree = build_threads((1..=DEPTH).map(|number| {
+            let index = usize::try_from(number).unwrap();
+            article(number, Some(&ids[index]), &[&ids[index - 1]], None, None)
+        }));
+        let root = ThreadRef::Missing(MessageId::parse(&ids[0]).unwrap());
+        assert_eq!(tree.roots, std::slice::from_ref(&root));
+        assert_eq!(tree.children(&root), [ThreadRef::Article(1)]);
+        assert_eq!(tree.nodes[&1].children, [ThreadRef::Article(2)]);
+        assert_eq!(tree.thread_first_article(DEPTH), Some(1));
     }
 
     #[test]
