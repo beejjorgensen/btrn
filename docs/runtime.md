@@ -71,6 +71,12 @@ Command-line entry points:
   render, and post-flush read-marking flow; navigation alone never marks it
   read.
 
+Option combinations that have no meaning together are rejected by
+`Arguments::parse` in `src/cli.rs`, before any configuration, network, or
+credential work. Diagnostics such as ignored overview rows go to standard
+error; while the newsgroup selector owns the terminal they are held and
+printed after the terminal is restored, including before a fatal error.
+
 These flows are testable against the fake NNTP server without a live terminal.
 
 ## Multiple instances — Planned

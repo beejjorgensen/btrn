@@ -162,6 +162,25 @@ pub fn format_flat_overview(state: &SessionState, group: &str) -> String {
     output
 }
 
+/// Messages about overview rows that loading `group` ignored, one per kind.
+pub fn ignored_rows_report(group: &str, loaded: &LoadedGroupThreads) -> Vec<String> {
+    let group = printable(group);
+    let mut lines = Vec::new();
+    if loaded.invalid_rows > 0 {
+        lines.push(format!(
+            "{group}: ignored {} malformed overview rows",
+            loaded.invalid_rows
+        ));
+    }
+    if loaded.out_of_range_rows > 0 {
+        lines.push(format!(
+            "{group}: ignored {} overview rows outside requested ranges",
+            loaded.out_of_range_rows
+        ));
+    }
+    lines
+}
+
 /// Server text with control characters replaced by U+FFFD, so it cannot
 /// drive the user's terminal.
 fn printable(text: &str) -> String {
@@ -182,6 +201,27 @@ mod tests {
     use crate::model::article::{ArticleMetadata, MessageId};
     use crate::state::thread_list::ThreadList;
     use crate::state::LoadedArticle;
+
+    #[test]
+    fn ignored_rows_report_names_the_group_and_each_kind() {
+        let loaded = |invalid_rows, out_of_range_rows| LoadedGroupThreads {
+            threads: ThreadList::default(),
+            invalid_rows,
+            out_of_range_rows,
+        };
+        assert!(ignored_rows_report("comp.test", &loaded(0, 0)).is_empty());
+        assert_eq!(
+            ignored_rows_report("comp.test", &loaded(2, 1)),
+            [
+                "comp.test: ignored 2 malformed overview rows",
+                "comp.test: ignored 1 overview rows outside requested ranges",
+            ]
+        );
+        assert_eq!(
+            ignored_rows_report("bad\x1bname", &loaded(1, 0)),
+            ["bad\u{fffd}name: ignored 1 malformed overview rows"]
+        );
+    }
 
     #[test]
     fn plain_text_output_replaces_control_characters_in_server_text() {

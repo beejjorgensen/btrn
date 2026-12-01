@@ -157,7 +157,7 @@ fn run_group(
     }
     let article_to_present = if let Some(root_article_number) = arguments.thread_root {
         let loaded = load_threads(session, &mut state, &group, config, name);
-        report_ignored_rows(&loaded);
+        report_ignored_rows(name, &loaded);
         Some(
             state::article_navigation::first_unread_article_for_thread_root(
                 &state,
@@ -178,7 +178,7 @@ fn run_group(
         return;
     }
     let loaded = load_threads(session, &mut state, &group, config, name);
-    report_ignored_rows(&loaded);
+    report_ignored_rows(name, &loaded);
     if arguments.flat_overview {
         print!("{}", cli::format_flat_overview(&state, name));
     } else {
@@ -241,6 +241,8 @@ fn present_one_article(
 }
 
 /// The interactive newsgroup selector, reading each chosen group in turn.
+/// Diagnostics found while the terminal is in use are printed after it is
+/// restored, since writing them to the full-screen display would garble it.
 fn run_group_selector(
     session: &mut NntpSession,
     config: &config::Config,
@@ -250,7 +252,8 @@ fn run_group_selector(
     let mut state = load_session_state(config);
     let mut terminal_session = TerminalSession::enter()
         .unwrap_or_else(|error| fail(format_args!("could not initialize terminal: {error}")));
-    loop {
+    let mut deferred = Vec::new();
+    'run: loop {
         let selected_groups = match terminal::group_selector::run_interactive_in_session(
             groups,
             &state.newsrc,
@@ -261,14 +264,16 @@ fn run_group_selector(
                 if let Err(error) = state.newsrc.subscribe_and_save(&name, &config.newsrc_path) {
                     fail_in_terminal(
                         terminal_session,
+                        &deferred,
                         format_args!("could not write {}: {error}", config.newsrc_path.display()),
                     );
                 }
                 continue;
             }
-            Ok(GroupSelectorExit::Quit) => return,
+            Ok(GroupSelectorExit::Quit) => break 'run,
             Err(error) => fail_in_terminal(
                 terminal_session,
+                &deferred,
                 format_args!("newsgroup selector failed: {error}"),
             ),
         };
@@ -278,6 +283,7 @@ fn run_group_selector(
             {
                 fail_in_terminal(
                     terminal_session,
+                    &deferred,
                     format_args!("could not render loading screen: {error}"),
                 );
             }
@@ -285,6 +291,7 @@ fn run_group_selector(
                 Ok(group) => group,
                 Err(error) => fail_in_terminal(
                     terminal_session,
+                    &deferred,
                     format_args!("GROUP {name} failed: {error}"),
                 ),
             };
@@ -308,10 +315,11 @@ fn run_group_selector(
                 Ok(loaded) => loaded,
                 Err(error) => fail_in_terminal(
                     terminal_session,
+                    &deferred,
                     format_args!("overview for {name} failed: {error}"),
                 ),
             };
-            report_ignored_rows(&loaded);
+            deferred.extend(cli::ignored_rows_report(name, &loaded));
             let reader = terminal::reader::ReaderState::new(loaded.threads, group.last_article);
             let reader_result = terminal::reader::run_interactive_in_session(
                 session,
@@ -322,16 +330,18 @@ fn run_group_selector(
             );
             let reader_exit = match save_after_reader(&state, config, reader_result) {
                 Ok(reader_exit) => reader_exit,
-                Err(message) => fail_in_terminal(terminal_session, message),
+                Err(message) => fail_in_terminal(terminal_session, &deferred, message),
             };
             let remaining = selected_groups.len() - index - 1;
             match terminal::reader::after_group(reader_exit, remaining) {
-                terminal::reader::AfterGroup::QuitApplication => return,
+                terminal::reader::AfterGroup::QuitApplication => break 'run,
                 terminal::reader::AfterGroup::NextGroup => {}
                 terminal::reader::AfterGroup::GroupSelector => break,
             }
         }
     }
+    drop(terminal_session);
+    print_diagnostics(&deferred);
 }
 
 /// Session state starting from the saved newsrc, reporting any lines that
@@ -391,15 +401,13 @@ fn load_threads(
         .unwrap_or_else(|error| fail(format_args!("overview for {name} failed: {error}")))
 }
 
-fn report_ignored_rows(loaded: &LoadedGroupThreads) {
-    if loaded.invalid_rows > 0 {
-        eprintln!("ignored {} malformed overview rows", loaded.invalid_rows);
-    }
-    if loaded.out_of_range_rows > 0 {
-        eprintln!(
-            "ignored {} overview rows outside requested ranges",
-            loaded.out_of_range_rows
-        );
+fn report_ignored_rows(name: &str, loaded: &LoadedGroupThreads) {
+    print_diagnostics(&cli::ignored_rows_report(name, loaded));
+}
+
+fn print_diagnostics(lines: &[String]) {
+    for line in lines {
+        eprintln!("{line}");
     }
 }
 
@@ -424,9 +432,14 @@ fn fail(message: impl Display) -> ! {
     std::process::exit(1);
 }
 
-/// Restores the terminal before reporting a failure, so the message is
-/// visible after the screen is torn down.
-fn fail_in_terminal(terminal_session: TerminalSession, message: impl Display) -> ! {
+/// Restores the terminal before reporting deferred diagnostics and then a
+/// failure, so they are visible after the screen is torn down.
+fn fail_in_terminal(
+    terminal_session: TerminalSession,
+    deferred: &[String],
+    message: impl Display,
+) -> ! {
     drop(terminal_session);
+    print_diagnostics(deferred);
     fail(message);
 }
