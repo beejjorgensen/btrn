@@ -18,7 +18,7 @@ They are not repeated here.
 | Group loading | `src/group_loader.rs` | Plans overview requests from newsrc and feeds the rows into session state. |
 | Model | `src/model/` | Raw articles, header parsing, Message-IDs, and article metadata. |
 | Threading | `src/thread/` | The thread tree, including placeholders for missing parents. |
-| State | `src/state/` | Session state, read state, thread list, navigation, and the hierarchy grid. |
+| State | `src/state/` | Session state, read state, thread list, selector cursor, navigation, and the hierarchy grid. |
 | Decoder | `src/decoder/` | MIME, content-transfer encodings, charsets, and text normalization. |
 | Persistence | `src/persistence/`, `src/config.rs` | Configuration and newsrc parsing/writing. |
 | Posting | `src/posting/` | Composition file, editor hand-off, header checks, and outgoing articles. |

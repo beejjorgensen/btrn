@@ -25,6 +25,7 @@ planned types below.
 | `GroupState` | `src/state/mod.rs` | One loaded group: metadata by article number and its `ThreadTree`. |
 | `SessionState` | `src/state/mod.rs` | `NewsrcState` plus loaded groups by name. |
 | `ThreadList`, `ThreadRow` | `src/state/thread_list.rs` | The headless thread-selector view model. |
+| `SelectorCursor`, `SelectorCommand` | `src/state/selector_cursor.rs` | The page and cursor row of either selector, and the cursor and toggle commands keys map to. |
 | `ArticleNavigation` | `src/state/article_navigation.rs` | The article order of one thread and the current position. |
 | `DecodedArticle` | `src/decoder/mod.rs` | Display headers and body text after MIME and charset decoding. |
 

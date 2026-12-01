@@ -1,4 +1,6 @@
+use crate::state::selector_cursor::SelectorCommand;
 use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
+use crossterm::event::KeyCode;
 use crossterm::style::{Attribute, SetAttribute};
 use crossterm::QueueableCommand;
 use std::io::{self, Write};
@@ -25,6 +27,28 @@ pub(crate) fn selection_letter(index: usize) -> Option<char> {
 /// is not a selector command key.
 pub(crate) fn is_selection_letter(letter: char) -> bool {
     letter.is_ascii_alphanumeric() && !COMMAND_LETTERS.contains(&letter.to_ascii_lowercase())
+}
+
+/// The slot of the row `letter` selects on a page, in either case: the
+/// inverse of [`selection_letter`].
+pub(crate) fn letter_slot(letter: char) -> Option<usize> {
+    let letter = letter.to_ascii_lowercase();
+    selection_letters().position(|candidate| candidate == letter)
+}
+
+/// The selector command for `code`, shared by both selectors: Down or `]`
+/// and Up or `[` move the cursor, `.` toggles the row under it, and a row's
+/// letter toggles that row.
+pub(crate) fn selector_command_for_key(code: KeyCode) -> Option<SelectorCommand> {
+    match code {
+        KeyCode::Down | KeyCode::Char(']') => Some(SelectorCommand::Down),
+        KeyCode::Up | KeyCode::Char('[') => Some(SelectorCommand::Up),
+        KeyCode::Char('.') => Some(SelectorCommand::SelectAtCursor),
+        KeyCode::Char(letter) if is_selection_letter(letter) => {
+            letter_slot(letter).map(SelectorCommand::Select)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn page_label(index: usize, count: usize, end_index: usize, total: usize) -> String {
@@ -71,6 +95,28 @@ pub(crate) fn write_mark(output: &mut impl Write, x: u16, y: u16, marked: bool) 
     output.write_all(if marked { b"+" } else { b" " })?;
     output.queue(RestorePosition)?;
     output.flush()
+}
+
+/// Puts the terminal cursor on the selector letter at the start of `row`.
+/// With no row, as when a page has no lettered rows, it stays where it is.
+pub(crate) fn place_cursor(output: &mut impl Write, row: Option<u16>) -> io::Result<()> {
+    if let Some(row) = row {
+        output.queue(MoveTo(0, row))?;
+    }
+    output.flush()
+}
+
+/// Shows the result of a selector command: the toggled row's `+` mark, if
+/// any, then the cursor on its new row's letter.
+pub(crate) fn show_selection(
+    output: &mut impl Write,
+    mark: Option<(u16, bool)>,
+    cursor_row: Option<u16>,
+) -> io::Result<()> {
+    if let Some((row, marked)) = mark {
+        write_mark(output, 1, row, marked)?;
+    }
+    place_cursor(output, cursor_row)
 }
 
 /// `character` as it may be written to the terminal: control characters,
@@ -132,6 +178,74 @@ mod tests {
         for letter in ['a', 'B', 'z', '0', '9'] {
             assert!(is_selection_letter(letter), "{letter:?}");
         }
+    }
+
+    #[test]
+    fn letter_slots_invert_selection_letters_in_either_case() {
+        for slot in 0..SELECTION_LETTER_COUNT {
+            let letter = selection_letter(slot).unwrap();
+            assert_eq!(letter_slot(letter), Some(slot));
+            assert_eq!(letter_slot(letter.to_ascii_uppercase()), Some(slot));
+        }
+        for letter in ['c', 'J', 'q', '.', ' '] {
+            assert_eq!(letter_slot(letter), None, "{letter:?}");
+        }
+    }
+
+    #[test]
+    fn brackets_alias_the_arrows_and_dot_selects_at_the_cursor() {
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char(']')),
+            selector_command_for_key(KeyCode::Down)
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Down),
+            Some(SelectorCommand::Down)
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char('[')),
+            selector_command_for_key(KeyCode::Up)
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Up),
+            Some(SelectorCommand::Up)
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char('.')),
+            Some(SelectorCommand::SelectAtCursor)
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char('B')),
+            Some(SelectorCommand::Select(1))
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char('9')),
+            Some(SelectorCommand::Select(32))
+        );
+        for code in [
+            KeyCode::Char('c'),
+            KeyCode::Char('q'),
+            KeyCode::Char('<'),
+            KeyCode::Left,
+            KeyCode::Enter,
+        ] {
+            assert_eq!(selector_command_for_key(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn showing_a_selection_writes_the_mark_then_moves_the_cursor() {
+        let mut output = Vec::new();
+        show_selection(&mut output, Some((3, true)), Some(4)).unwrap();
+        assert_eq!(output, b"\x1b7\x1b[4;2H+\x1b8\x1b[5;1H");
+
+        output.clear();
+        show_selection(&mut output, None, Some(2)).unwrap();
+        assert_eq!(output, b"\x1b[3;1H");
+
+        output.clear();
+        show_selection(&mut output, None, None).unwrap();
+        assert!(output.is_empty());
     }
 
     #[test]

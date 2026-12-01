@@ -2,6 +2,7 @@
 //! selection letter, its unread authors, and its lead subject.
 
 use crate::decoder::decode_header_value;
+use crate::state::selector_cursor::SelectorCursor;
 use crate::state::thread_list::{ThreadList, ThreadRow};
 use crate::state::SessionState;
 use crate::terminal::selector;
@@ -201,6 +202,48 @@ pub(crate) fn assigned_thread_letter(
     None
 }
 
+/// The row indexes on `page` that have a letter, in letter order: a row's
+/// position here is its selector slot.
+pub(crate) fn lettered_rows(page: &ThreadPage, threads: &ThreadList) -> Vec<usize> {
+    page.entries
+        .iter()
+        .map(|entry| entry.index)
+        .filter(|index| {
+            threads
+                .rows
+                .get(*index)
+                .is_some_and(|row| row.unread_count > 0)
+        })
+        .collect()
+}
+
+/// The screen row of the cursor's letter on `page`, if it has one.
+pub(crate) fn cursor_row(
+    page: &ThreadPage,
+    threads: &ThreadList,
+    cursor: SelectorCursor,
+) -> Option<u16> {
+    let index = *lettered_rows(page, threads).get(cursor.slot())?;
+    page_thread_row_y(page, index)
+}
+
+/// The row of the `-- Select Threads --` prompt: one blank row below the
+/// list, or the bottom row when the list fills the screen.
+pub(crate) fn thread_prompt_row(threads: &ThreadList, page: &ThreadPage, height: u16) -> u16 {
+    let list_lines = if threads.rows.is_empty() {
+        1
+    } else {
+        page.entries
+            .iter()
+            .map(|entry| entry.authors.len().max(1) + usize::from(entry.omitted_authors > 0))
+            .sum()
+    };
+    let row = 3usize
+        .saturating_add(list_lines)
+        .min(usize::from(height.saturating_sub(1)));
+    u16::try_from(row).unwrap_or(u16::MAX)
+}
+
 pub(crate) fn page_thread_row_y(page: &ThreadPage, row_index: usize) -> Option<u16> {
     let mut y = 2usize;
     for entry in &page.entries {
@@ -214,14 +257,15 @@ pub(crate) fn page_thread_row_y(page: &ThreadPage, row_index: usize) -> Option<u
     None
 }
 
-/// Draws the whole thread-selector screen for page `page_index`, showing a
-/// `+` beside each thread whose root is in `marked_threads`.
+/// Draws the whole thread-selector screen for the cursor's page, showing a
+/// `+` beside each thread whose root is in `marked_threads`, and leaves the
+/// terminal cursor on the cursor's letter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_thread_list(
     output: &mut impl Write,
     threads: &ThreadList,
     marked_threads: &BTreeSet<u64>,
-    page_index: usize,
+    cursor: SelectorCursor,
     state: &SessionState,
     pages: &[ThreadPage],
     width: u16,
@@ -230,7 +274,7 @@ pub(crate) fn render_thread_list(
     if height == 0 {
         return output.flush();
     }
-    let page_index = page_index.min(pages.len().saturating_sub(1));
+    let page_index = cursor.page().min(pages.len().saturating_sub(1));
     let page = pages.get(page_index).cloned().unwrap_or_default();
     let page_position =
         selector::page_label(page_index, pages.len(), page.end_index, threads.rows.len());
@@ -275,10 +319,8 @@ pub(crate) fn render_thread_list(
         return output.flush();
     }
     output.write_all(b"\r\n")?;
-    let mut list_lines = 0usize;
     if threads.rows.is_empty() {
         write_terminal_line(output, format_args!("No threads"), true, width, false)?;
-        list_lines = 1;
     }
     for entry in &page.entries {
         let row = &threads.rows[entry.index];
@@ -312,10 +354,8 @@ pub(crate) fn render_thread_list(
             .unwrap_or_else(|| row.subject.clone());
         let line = thread_heading(letter, marked, author, row.unread_count, &lead, unresolved);
         write_terminal_line(output, format_args!("{line}"), true, width, false)?;
-        list_lines += 1;
         for author in entry.authors.iter().skip(1) {
             write_terminal_line(output, format_args!("   {author}"), true, width, false)?;
-            list_lines += 1;
         }
         if entry.omitted_authors > 0 {
             write_terminal_line(
@@ -325,15 +365,11 @@ pub(crate) fn render_thread_list(
                 width,
                 false,
             )?;
-            list_lines += 1;
         }
     }
-    let prompt_row = 3usize
-        .saturating_add(list_lines)
-        .min(usize::from(height.saturating_sub(1)));
     queue!(
         output,
-        crossterm::cursor::MoveTo(0, u16::try_from(prompt_row).unwrap_or(u16::MAX))
+        crossterm::cursor::MoveTo(0, thread_prompt_row(threads, &page, height))
     )?;
     write_terminal_line(
         output,
@@ -344,7 +380,7 @@ pub(crate) fn render_thread_list(
         width,
         true,
     )?;
-    output.flush()
+    selector::place_cursor(output, cursor_row(&page, threads, cursor))
 }
 
 fn write_terminal_line(
@@ -420,6 +456,76 @@ mod tests {
     }
 
     #[test]
+    fn rendering_leaves_the_terminal_cursor_on_the_cursor_letter() {
+        use crate::state::selector_cursor::SelectorCommand;
+        // The first thread has two article rows, so `b` is on screen row 4.
+        let mut data = SessionState::default();
+        data.load_articles(
+            "comp.test",
+            [
+                loaded_article(10, "root", None),
+                loaded_article(11, "reply", Some("root")),
+                loaded_article(1, "other", None),
+            ],
+        )
+        .unwrap();
+        let threads = unread_threads(&data);
+        let pages = thread_pages(&threads, &data, 10);
+        let render = |cursor| {
+            let mut output = Vec::new();
+            render_thread_list(
+                &mut output,
+                &threads,
+                &BTreeSet::new(),
+                cursor,
+                &data,
+                &pages,
+                80,
+                10,
+            )
+            .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+
+        let mut cursor = SelectorCursor::default();
+        assert!(render(cursor).ends_with("\u{1b}[3;1H"));
+        cursor.apply(
+            SelectorCommand::Down,
+            lettered_rows(&pages[0], &threads).len(),
+        );
+        assert_eq!(cursor_row(&pages[0], &threads, cursor), Some(4));
+        assert!(render(cursor).ends_with("\u{1b}[5;1H"));
+        assert_eq!(thread_prompt_row(&threads, &pages[0], 10), 6);
+        assert!(render(cursor).contains("\u{1b}[7;1H\u{1b}[7m-- Select Threads"));
+    }
+
+    #[test]
+    fn an_empty_thread_list_leaves_the_terminal_cursor_after_the_prompt() {
+        let threads = ThreadList {
+            group_name: "comp.test".to_owned(),
+            rows: Vec::new(),
+        };
+        let data = SessionState::default();
+        let pages = thread_pages(&threads, &data, 10);
+        let mut output = Vec::new();
+        render_thread_list(
+            &mut output,
+            &threads,
+            &BTreeSet::new(),
+            SelectorCursor::default(),
+            &data,
+            &pages,
+            80,
+            10,
+        )
+        .unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(lettered_rows(&pages[0], &threads).is_empty());
+        assert!(rendered.ends_with("q: quit\u{1b}[0m"));
+        assert_eq!(thread_prompt_row(&threads, &pages[0], 10), 4);
+    }
+
+    #[test]
     fn thread_author_names_omit_email_addresses() {
         assert_eq!(
             thread_author_name(b"=?UTF-8?Q?Jane_Doe?= <jane@example.com>"),
@@ -466,7 +572,7 @@ mod tests {
             &mut output,
             &threads,
             &BTreeSet::new(),
-            0,
+            SelectorCursor::default(),
             &data,
             &pages,
             80,
@@ -492,7 +598,7 @@ mod tests {
             &mut output,
             &threads,
             &BTreeSet::new(),
-            0,
+            SelectorCursor::default(),
             &data,
             &pages,
             80,
@@ -588,7 +694,7 @@ mod tests {
             &mut output,
             &threads,
             &BTreeSet::new(),
-            0,
+            SelectorCursor::default(),
             &data,
             &pages,
             80,
@@ -638,7 +744,7 @@ mod tests {
             &mut output,
             &threads,
             &BTreeSet::new(),
-            0,
+            SelectorCursor::default(),
             &data,
             &pages,
             80,

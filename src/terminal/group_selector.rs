@@ -1,6 +1,7 @@
 use crate::nntp::active::ActiveGroupList;
 use crate::persistence::newsrc::NewsrcState;
 use crate::state::group_selector::{GroupSelector, SubscriptionStatus};
+use crate::state::selector_cursor::{SelectorCommand, SelectorCursor};
 use crate::terminal::group_command::{
     self, CommandPrompt, CommandResults, CommandView, ConfirmOperation, PromptStep, ResultsStep,
 };
@@ -14,7 +15,9 @@ use std::io::{self, Write};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupSelectorOperation {
     Quit,
-    ToggleGroup(char),
+    /// A row's letter, `.`, Up or `[`, Down or `]`: toggle a row or move the
+    /// cursor (see [`selector::selector_command_for_key`]).
+    Select(SelectorCommand),
     NextPage,
     PreviousPage,
     /// Space: page forward, or on the last page start the marked groups
@@ -42,10 +45,10 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
         KeyCode::Char(' ') => GroupSelectorOperation::StartSelectedGroups,
         KeyCode::Enter => GroupSelectorOperation::StartMarkedGroups,
         KeyCode::Char('\\') => GroupSelectorOperation::OpenCommandPrompt,
-        KeyCode::Char(letter) if selector::is_selection_letter(letter) => {
-            GroupSelectorOperation::ToggleGroup(letter.to_ascii_lowercase())
-        }
-        _ => GroupSelectorOperation::Ignore,
+        code => selector::selector_command_for_key(code).map_or(
+            GroupSelectorOperation::Ignore,
+            GroupSelectorOperation::Select,
+        ),
     }
 }
 
@@ -58,7 +61,7 @@ struct GroupPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GroupSelectorScreen {
     groups: GroupSelector,
-    page_index: usize,
+    cursor: SelectorCursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,29 +78,35 @@ impl GroupSelectorScreen {
         });
         Self {
             groups,
-            page_index: 0,
+            cursor: SelectorCursor::default(),
         }
     }
 
-    fn toggle_visible_group(&mut self, letter: char, page: &GroupPage) -> Option<(usize, bool)> {
-        let (_, index) = page.entries.iter().enumerate().find(|(visible_index, _)| {
-            selector::selection_letter(*visible_index) == Some(letter)
-        })?;
-        Some((*index, self.groups.toggle(*index)?))
+    /// Applies `command` to `page`, the page shown. Returns the group index
+    /// toggled and its new mark, if a row was toggled.
+    fn apply_selector(
+        &mut self,
+        command: SelectorCommand,
+        page: &GroupPage,
+    ) -> Option<(usize, bool)> {
+        let slot = self.cursor.apply(command, page.entries.len())?;
+        let index = *page.entries.get(slot)?;
+        Some((index, self.groups.toggle(index)?))
     }
 
-    fn next_page(&mut self, page_count: usize) {
-        if self.page_index + 1 < page_count {
-            self.page_index += 1;
-        }
+    /// Keeps the cursor on a page and row that exist in `pages`.
+    fn fit_cursor(&mut self, pages: &[GroupPage]) {
+        let slots = pages
+            .iter()
+            .map(|page| page.entries.len())
+            .collect::<Vec<_>>();
+        self.cursor.fit(&slots);
     }
 
-    fn previous_page(&mut self) {
-        self.page_index = self.page_index.saturating_sub(1);
-    }
-
-    fn normalize_page(&mut self, page_count: usize) {
-        self.page_index = self.page_index.min(page_count.saturating_sub(1));
+    /// The screen row of the cursor's letter on `page`, if it has one.
+    fn cursor_row(&self, page: &GroupPage) -> Option<u16> {
+        let index = *page.entries.get(self.cursor.slot())?;
+        group_row_y(page, index)
     }
 
     fn groups_to_read(&self) -> Vec<String> {
@@ -119,10 +128,10 @@ impl GroupSelectorScreen {
     }
 
     fn start_or_advance(&mut self, page_count: usize) -> SpaceAction {
-        if self.page_index + 1 >= page_count {
+        if self.cursor.is_last_page(page_count) {
             SpaceAction::StartGroups(self.groups_to_read())
         } else {
-            self.next_page(page_count);
+            self.cursor.next_page(page_count);
             SpaceAction::AdvancePage
         }
     }
@@ -194,8 +203,8 @@ fn prompt_row(screen: &GroupSelectorScreen, page: &GroupPage, height: u16) -> u1
 /// [`prompt_row`] for the page currently shown at `height`.
 fn current_prompt_row(screen: &mut GroupSelectorScreen, height: u16) -> u16 {
     let pages = group_pages(&screen.groups, height);
-    screen.normalize_page(pages.len());
-    let page = pages.get(screen.page_index).cloned().unwrap_or_default();
+    screen.fit_cursor(&pages);
+    let page = pages.get(screen.cursor.page()).cloned().unwrap_or_default();
     prompt_row(screen, &page, height)
 }
 
@@ -263,7 +272,7 @@ pub(crate) fn run_interactive_in_session(
             match &mut mode {
                 Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) => {
                     let pages = group_pages(&screen.groups, height);
-                    screen.normalize_page(pages.len());
+                    screen.fit_cursor(&pages);
                     render_group_list(
                         &mut terminal.output,
                         &screen,
@@ -398,31 +407,32 @@ pub(crate) fn run_interactive_in_session(
         }
         match operation_for_key(key) {
             GroupSelectorOperation::Quit => return Ok(GroupSelectorExit::Quit),
-            GroupSelectorOperation::ToggleGroup(letter) => {
+            GroupSelectorOperation::Select(command) => {
                 let (_, height) = terminal::size()?;
                 let pages = group_pages(&screen.groups, height);
-                screen.normalize_page(pages.len());
-                let updated = pages.get(screen.page_index).and_then(|page| {
-                    screen
-                        .toggle_visible_group(letter, page)
-                        .map(|(index, marked)| (group_row_y(page, index), marked))
-                });
-                if let Some((Some(row), marked)) = updated {
-                    selector::write_mark(&mut terminal.output, 1, row, marked)?;
-                } else if updated.is_some() {
-                    redraw = true;
+                screen.fit_cursor(&pages);
+                let page = pages.get(screen.cursor.page()).cloned().unwrap_or_default();
+                let mark = screen
+                    .apply_selector(command, &page)
+                    .map(|(index, marked)| group_row_y(&page, index).map(|row| (row, marked)));
+                match mark {
+                    // The toggled row is off screen.
+                    Some(None) => redraw = true,
+                    mark => selector::show_selection(
+                        &mut terminal.output,
+                        mark.flatten(),
+                        screen.cursor_row(&page),
+                    )?,
                 }
             }
             GroupSelectorOperation::NextPage => {
                 let (_, height) = terminal::size()?;
-                let old_page = screen.page_index;
-                screen.next_page(group_pages(&screen.groups, height).len());
-                redraw = old_page != screen.page_index;
+                redraw = screen
+                    .cursor
+                    .next_page(group_pages(&screen.groups, height).len());
             }
             GroupSelectorOperation::PreviousPage => {
-                let old_page = screen.page_index;
-                screen.previous_page();
-                redraw = old_page != screen.page_index;
+                redraw = screen.cursor.previous_page();
             }
             GroupSelectorOperation::StartSelectedGroups => {
                 let (_, height) = terminal::size()?;
@@ -483,7 +493,7 @@ fn render_group_list(
         Clear(ClearType::All),
         crossterm::cursor::MoveTo(0, 0)
     )?;
-    let page_index = screen.page_index.min(pages.len().saturating_sub(1));
+    let page_index = screen.cursor.page().min(pages.len().saturating_sub(1));
     let page = pages.get(page_index).cloned().unwrap_or_default();
     let label = selector::page_label(
         page_index,
@@ -538,7 +548,7 @@ fn render_group_list(
             true,
         )?;
     }
-    output.flush()
+    selector::place_cursor(output, screen.cursor_row(&page))
 }
 
 #[cfg(test)]
@@ -593,16 +603,25 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    impl GroupSelectorScreen {
+        /// Types `letter` on page `page`.
+        fn toggle_letter(&mut self, letter: char, page: &GroupPage) -> Option<(usize, bool)> {
+            let slot = selector::letter_slot(letter)?;
+            self.apply_selector(SelectorCommand::Select(slot), page)
+        }
+    }
+
+    /// The operation for typing `letter`.
+    fn toggle_key(letter: char) -> GroupSelectorOperation {
+        GroupSelectorOperation::Select(SelectorCommand::Select(
+            selector::letter_slot(letter).unwrap(),
+        ))
+    }
+
     #[test]
     fn group_selector_keys_are_screen_specific_and_q_is_reserved() {
-        assert_eq!(
-            operation_for_key(key(KeyCode::Char('a'))),
-            GroupSelectorOperation::ToggleGroup('a')
-        );
-        assert_eq!(
-            operation_for_key(key(KeyCode::Char('0'))),
-            GroupSelectorOperation::ToggleGroup('0')
-        );
+        assert_eq!(operation_for_key(key(KeyCode::Char('a'))), toggle_key('a'));
+        assert_eq!(operation_for_key(key(KeyCode::Char('0'))), toggle_key('0'));
         assert_eq!(
             operation_for_key(KeyEvent::new(
                 KeyCode::Char('c'),
@@ -638,10 +657,7 @@ mod tests {
             operation_for_key(key(KeyCode::Esc)),
             GroupSelectorOperation::Quit
         );
-        assert_eq!(
-            operation_for_key(key(KeyCode::Char('B'))),
-            GroupSelectorOperation::ToggleGroup('b')
-        );
+        assert_eq!(operation_for_key(key(KeyCode::Char('B'))), toggle_key('b'));
         // `c` is a reader command, so it never selects a group here either.
         for letter in ['c', 'C'] {
             assert_eq!(
@@ -652,6 +668,133 @@ mod tests {
         let mut release = key(KeyCode::Char('a'));
         release.kind = crossterm::event::KeyEventKind::Release;
         assert_eq!(operation_for_key(release), GroupSelectorOperation::Ignore);
+    }
+
+    #[test]
+    fn rendering_leaves_the_terminal_cursor_on_the_cursor_letter() {
+        let newsrc = subscribed_newsrc(3);
+        let mut screen = GroupSelectorScreen::new(groups(3), &newsrc);
+        let pages = group_pages(&screen.groups, 10);
+        let render = |screen: &GroupSelectorScreen| {
+            let mut output = Vec::new();
+            render_group_list(&mut output, screen, &newsrc, &pages, 80, 10).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+
+        // On arrival the cursor is on `a`, the first list row.
+        assert!(render(&screen).ends_with("\u{1b}[3;1H"));
+        screen.apply_selector(SelectorCommand::Up, &pages[0]);
+        assert_eq!(screen.cursor_row(&pages[0]), Some(4));
+        assert!(render(&screen).ends_with("\u{1b}[5;1H"));
+
+        // With no groups the cursor stays after the prompt.
+        let empty = GroupSelectorScreen::new(GroupSelector::default(), &newsrc);
+        let pages = group_pages(&empty.groups, 10);
+        let mut output = Vec::new();
+        render_group_list(&mut output, &empty, &newsrc, &pages, 80, 10).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .ends_with("q: quit\u{1b}[0m"));
+    }
+
+    #[test]
+    fn paging_and_resizing_keep_the_cursor_on_an_existing_row() {
+        let mut screen = screen(6);
+        let pages = group_pages(&screen.groups, 8);
+        assert_eq!(pages.len(), 2);
+        screen.apply_selector(SelectorCommand::Up, &pages[0]);
+        assert_eq!(screen.cursor.slot(), 3);
+        assert!(screen.cursor.next_page(pages.len()));
+        assert_eq!((screen.cursor.page(), screen.cursor.slot()), (1, 0));
+        screen.apply_selector(SelectorCommand::Down, &pages[1]);
+        assert_eq!(screen.cursor.slot(), 1);
+
+        // A taller terminal puts every group on one page.
+        let pages = group_pages(&screen.groups, 20);
+        screen.fit_cursor(&pages);
+        assert_eq!((screen.cursor.page(), screen.cursor.slot()), (0, 1));
+        assert_eq!(screen.cursor_row(&pages[0]), Some(3));
+    }
+
+    /// One session with five one-article threads in comp.test.
+    fn thread_reader() -> (
+        crate::state::SessionState,
+        crate::terminal::reader::ReaderState,
+    ) {
+        use crate::model::article::{ArticleMetadata, MessageId};
+        use crate::state::thread_list::ThreadList;
+        use crate::state::{LoadedArticle, SessionState};
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                (1..=5).map(|number| LoadedArticle {
+                    article_number: number,
+                    metadata: ArticleMetadata {
+                        message_id: MessageId::parse(format!("<t{number}>").as_bytes()),
+                        references: Vec::new(),
+                        in_reply_to: None,
+                        from: None,
+                        subject: None,
+                        date: None,
+                        issues: Vec::new(),
+                    },
+                }),
+            )
+            .unwrap();
+        let threads = ThreadList::from_session(&state, "comp.test").unwrap();
+        (state, crate::terminal::reader::ReaderState::new(threads, 5))
+    }
+
+    #[test]
+    fn both_selectors_answer_the_same_keys_the_same_way() {
+        use crate::terminal::reader::{self, ReaderOperation, ReaderScreen};
+        use crate::terminal::thread_selector::thread_pages;
+        let mut groups = screen(5);
+        let group_page = group_pages(&groups.groups, 20).remove(0);
+        let (state, mut threads) = thread_reader();
+        let thread_page = thread_pages(&threads.threads, &state, 20).remove(0);
+        assert_eq!(group_page.entries.len(), 5);
+        assert_eq!(thread_page.entries.len(), 5);
+
+        let keys = [
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Char('.'),
+            KeyCode::Char('['),
+            KeyCode::Up,
+            KeyCode::Char('d'),
+            KeyCode::Char(']'),
+            KeyCode::Char('.'),
+            KeyCode::Char('F'),
+            KeyCode::Up,
+            KeyCode::Up,
+            KeyCode::Char('.'),
+            KeyCode::Char('z'),
+        ];
+        let mut toggles = Vec::new();
+        for code in keys {
+            let GroupSelectorOperation::Select(command) = operation_for_key(key(code)) else {
+                panic!("{code:?} is not a selector key on the newsgroup selector");
+            };
+            assert_eq!(
+                reader::operation_for_key(ReaderScreen::Threads, key(code)),
+                ReaderOperation::Select(command),
+                "{code:?}"
+            );
+            let group_toggle = groups.apply_selector(command, &group_page);
+            let thread_toggle = threads.apply_selector(command, &thread_page);
+            assert_eq!(group_toggle, thread_toggle, "{code:?}");
+            assert_eq!(groups.cursor, threads.thread_cursor(), "{code:?}");
+            toggles.extend(group_toggle);
+        }
+        // `.` on `d`, then `d`; `.` on `f`, wrapping to `a`, then `F`; `.`
+        // on `e` after Up wraps; `z` names no row on a five-row page.
+        assert_eq!(
+            toggles,
+            [(2, true), (2, false), (4, true), (4, false), (3, true)]
+        );
+        assert_eq!(groups.cursor.slot(), 4);
     }
 
     #[test]
@@ -682,16 +825,16 @@ mod tests {
         let mut screen = screen(5);
         let pages = group_pages(&screen.groups, 8);
 
-        assert_eq!(screen.toggle_visible_group('b', &pages[0]), Some((1, true)));
-        assert_eq!(screen.toggle_visible_group('a', &pages[0]), Some((0, true)));
+        assert_eq!(screen.toggle_letter('b', &pages[0]), Some((1, true)));
+        assert_eq!(screen.toggle_letter('a', &pages[0]), Some((0, true)));
         assert_eq!(
             screen.groups_to_read(),
             ["group.00".to_owned(), "group.01".to_owned()]
         );
-        assert_eq!(screen.toggle_visible_group('q', &pages[0]), None);
-        assert_eq!(screen.toggle_visible_group('c', &pages[0]), None);
+        assert_eq!(screen.toggle_letter('q', &pages[0]), None);
+        assert_eq!(screen.toggle_letter('c', &pages[0]), None);
         // The third row gets `d`, since `c` is skipped.
-        assert_eq!(screen.toggle_visible_group('d', &pages[0]), Some((2, true)));
+        assert_eq!(screen.toggle_letter('d', &pages[0]), Some((2, true)));
     }
 
     #[test]
@@ -704,7 +847,7 @@ mod tests {
                 screen.start_or_advance(page_count),
                 SpaceAction::AdvancePage
             );
-            assert_eq!(screen.page_index, expected_page);
+            assert_eq!(screen.cursor.page(), expected_page);
         }
         assert_eq!(
             screen.start_or_advance(page_count),
@@ -718,7 +861,7 @@ mod tests {
         let page_count = group_pages(&screen.groups, 6).len();
         assert!(page_count > 1);
         assert_eq!(
-            screen.toggle_visible_group('a', &group_pages(&screen.groups, 6)[0]),
+            screen.toggle_letter('a', &group_pages(&screen.groups, 6)[0]),
             Some((0, true))
         );
 
@@ -727,7 +870,7 @@ mod tests {
                 screen.start_or_advance(page_count),
                 SpaceAction::AdvancePage
             );
-            assert_eq!(screen.page_index, expected_page);
+            assert_eq!(screen.cursor.page(), expected_page);
         }
         assert_eq!(
             screen.start_or_advance(page_count),
@@ -739,16 +882,16 @@ mod tests {
     fn return_starts_marked_groups_from_any_page_and_ignores_no_marks() {
         let mut screen = screen(6);
         assert_eq!(screen.start_marked(), None);
-        assert_eq!(screen.page_index, 0);
+        assert_eq!(screen.cursor.page(), 0);
 
         let pages = group_pages(&screen.groups, 6);
-        assert_eq!(screen.toggle_visible_group('b', &pages[0]), Some((1, true)));
-        assert_eq!(screen.toggle_visible_group('a', &pages[0]), Some((0, true)));
+        assert_eq!(screen.toggle_letter('b', &pages[0]), Some((1, true)));
+        assert_eq!(screen.toggle_letter('a', &pages[0]), Some((0, true)));
         assert_eq!(
             screen.start_marked(),
             Some(vec!["group.00".to_owned(), "group.01".to_owned()])
         );
-        assert_eq!(screen.page_index, 0);
+        assert_eq!(screen.cursor.page(), 0);
     }
 
     #[test]
@@ -1017,19 +1160,10 @@ mod tests {
             assert!(!rendered.contains(&Some(command)), "{command}");
         }
 
-        assert_eq!(screen.toggle_visible_group('j', &pages[0]), None);
-        assert_eq!(
-            screen.toggle_visible_group('0', &pages[0]),
-            Some((23, true))
-        );
-        assert_eq!(
-            screen.toggle_visible_group('9', &pages[0]),
-            Some((32, true))
-        );
-        assert_eq!(
-            screen.toggle_visible_group('b', &pages[1]),
-            Some((34, true))
-        );
+        assert_eq!(screen.toggle_letter('j', &pages[0]), None);
+        assert_eq!(screen.toggle_letter('0', &pages[0]), Some((23, true)));
+        assert_eq!(screen.toggle_letter('9', &pages[0]), Some((32, true)));
+        assert_eq!(screen.toggle_letter('b', &pages[1]), Some((34, true)));
         assert_eq!(screen.groups.rows[23].name, "group.23");
         assert_eq!(screen.groups.rows[32].name, "group.32");
     }

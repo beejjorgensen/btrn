@@ -63,6 +63,32 @@ The newsgroup selector has no `c` or `J` command but skips those letters too,
 so both selectors letter their rows the same way: `a`, `b`, `d`, ..., `i`,
 `k`, and so on.
 
+### Selector Cursor — Implemented
+
+Both selectors keep the terminal cursor on the letter of one row, over the
+letter itself. The cursor's page and row are a `SelectorCursor`
+(`src/state/selector_cursor.rs`), and both selectors map keys to it with
+`selector_command_for_key` in `src/terminal/selector.rs`.
+
+* When a selector is first shown, the cursor is on the first letter of the
+  first page, normally `a`.
+* Down or `]` moves the cursor to the next row's letter, and Up or `[` to the
+  previous one. Movement wraps from the last row on the page to the first, and
+  from the first to the last. `]` and `[` are the same keys as Down and Up.
+* Typing a row's letter toggles its mark, then moves the cursor to the row
+  after it, wrapping from the last row to the first. A letter with no row on
+  the page does nothing, and the cursor stays.
+* `.` acts exactly as typing the letter under the cursor: it toggles that
+  row's mark and then moves the cursor to the next row, wrapping.
+* The cursor stays on the current page. Changing pages with `<`, `>`, or Space
+  puts it on the new page's first letter.
+* A resize or a change to the list, such as returning from reading or
+  junking threads, keeps the page and row when they still exist, and
+  otherwise moves to the last page or the page's last row.
+* A page with no rows has no cursor row; the cursor stays after the prompt.
+* While the newsgroup selector's `Cmd:` prompt or the thread selector's
+  catch-up question is shown, the cursor is on that line instead.
+
 ## Newsgroup Selector — Implemented
 
 ```
@@ -118,7 +144,11 @@ height.
 
 Keys:
 
-* letter: toggle the corresponding newsgroup's mark
+* letter: toggle the corresponding newsgroup's mark and move the cursor to
+  the next row ([selector cursor](#selector-cursor--implemented))
+* `.`: toggle the mark of the newsgroup under the cursor, as its letter does
+* Down or `]`, Up or `[`: move the cursor to the next or previous row,
+  wrapping
 * `q`: quit
 * `>`: advance to the next page; do nothing on the last page
 * `<`: go to the previous page
@@ -313,7 +343,11 @@ omitted.
 
 Keys:
 
-* letter: toggle the corresponding thread's mark
+* letter: toggle the corresponding thread's mark and move the cursor to the
+  next row ([selector cursor](#selector-cursor--implemented))
+* `.`: toggle the mark of the thread under the cursor, as its letter does
+* Down or `]`, Up or `[`: move the cursor to the next or previous row,
+  wrapping. In the article view these keys move through the thread instead.
 * `q`: return to the newsgroup selector (or, in a multi-group reading run,
   finish this group and continue to the next selected group; after the last
   one, the newsgroup selector is shown again)

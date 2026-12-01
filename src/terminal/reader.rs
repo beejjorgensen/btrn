@@ -4,6 +4,7 @@ use crate::nntp::{ArticleError, NntpSession};
 use crate::posting::draft::Quote;
 use crate::posting::PostingSettings;
 use crate::state::article_navigation::{plan_subtree_catch_up, ArticleNavigation, SubtreeAdvance};
+use crate::state::selector_cursor::{SelectorCommand, SelectorCursor};
 use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
 use crate::state::thread_list::ThreadList;
 use crate::state::{LoadedArticle, SessionState, StateError};
@@ -16,10 +17,11 @@ use crate::terminal::posting::{run_post, run_unquoted_post, PostKind, PostingExi
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
 use crate::terminal::thread_selector::{
-    assigned_thread_letter, page_thread_row_y, render_thread_list, thread_pages, ThreadPage,
+    cursor_row, lettered_rows, page_thread_row_y, render_thread_list, thread_pages,
+    thread_prompt_row, ThreadPage,
 };
 use crate::thread::ThreadRef;
-use crossterm::cursor::MoveToColumn;
+use crossterm::cursor::{MoveTo, MoveToColumn};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{self, Clear, ClearType};
@@ -30,7 +32,10 @@ use std::io::{self, Write};
 pub enum ReaderOperation {
     Quit,
     FinishGroup,
-    ToggleThread(char),
+    /// On the thread selector, a row's letter, `.`, Up or `[`, Down or `]`:
+    /// toggle a row or move the cursor (see
+    /// [`selector::selector_command_for_key`]).
+    Select(SelectorCommand),
     NextPage,
     PreviousPage,
     /// Space: page forward, or on the last page start the marked threads
@@ -115,9 +120,8 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Char(')') | KeyCode::Down) => {
             ReaderOperation::ThreadMove(ThreadMotion::NextSibling)
         }
-        (ReaderScreen::Threads, KeyCode::Char(letter)) if selector::is_selection_letter(letter) => {
-            ReaderOperation::ToggleThread(letter.to_ascii_lowercase())
-        }
+        (ReaderScreen::Threads, code) => selector::selector_command_for_key(code)
+            .map_or(ReaderOperation::Ignore, ReaderOperation::Select),
         _ => ReaderOperation::Ignore,
     }
 }
@@ -178,7 +182,8 @@ pub enum ReaderScreen {
 pub struct ReaderState {
     pub threads: ThreadList,
     pub article_navigation: Option<ArticleNavigation>,
-    thread_page: usize,
+    /// The thread selector's page and cursor row.
+    thread_cursor: SelectorCursor,
     marked_threads: BTreeSet<u64>,
     reading_threads: Vec<u64>,
     reading_thread_index: usize,
@@ -279,7 +284,7 @@ impl ReaderState {
         Self {
             threads,
             article_navigation: None,
-            thread_page: 0,
+            thread_cursor: SelectorCursor::default(),
             marked_threads: BTreeSet::new(),
             reading_threads: Vec::new(),
             reading_thread_index: 0,
@@ -312,35 +317,34 @@ impl ReaderState {
         }
     }
 
-    fn toggle_visible_thread(&mut self, letter: char, page: &ThreadPage) -> Option<(usize, bool)> {
-        let index = page.entries.iter().find_map(|entry| {
-            let row = self.threads.rows.get(entry.index)?;
-            (row.unread_count > 0
-                && assigned_thread_letter(page, &self.threads, entry.index) == Some(letter))
-            .then_some(entry.index)
-        })?;
-        let row = self.threads.rows.get(index)?;
-        let root_article_number = row.root_article_number;
+    /// Applies `command` to `page`, the thread-selector page shown. Returns
+    /// the row index toggled and its new mark, if a row was toggled.
+    pub(crate) fn apply_selector(
+        &mut self,
+        command: SelectorCommand,
+        page: &ThreadPage,
+    ) -> Option<(usize, bool)> {
+        let rows = lettered_rows(page, &self.threads);
+        let slot = self.thread_cursor.apply(command, rows.len())?;
+        let index = *rows.get(slot)?;
+        let root_article_number = self.threads.rows.get(index)?.root_article_number;
         self.toggle_thread(root_article_number);
         Some((index, self.marked_threads.contains(&root_article_number)))
     }
 
-    fn next_page(&mut self, page_count: usize) {
-        if self.thread_page + 1 < page_count {
-            self.thread_page += 1;
-        }
+    /// Keeps the thread-selector cursor on a page and row that exist in
+    /// `pages`.
+    fn fit_thread_cursor(&mut self, pages: &[ThreadPage]) {
+        let slots = pages
+            .iter()
+            .map(|page| lettered_rows(page, &self.threads).len())
+            .collect::<Vec<_>>();
+        self.thread_cursor.fit(&slots);
     }
 
-    fn previous_page(&mut self) {
-        self.thread_page = self.thread_page.saturating_sub(1);
-    }
-
-    fn normalize_page(&mut self, page_count: usize) {
-        self.thread_page = self.thread_page.min(page_count.saturating_sub(1));
-    }
-
-    fn should_start_on_space(&self, page_count: usize) -> bool {
-        self.thread_page + 1 >= page_count
+    #[cfg(test)]
+    pub(crate) fn thread_cursor(&self) -> SelectorCursor {
+        self.thread_cursor
     }
 
     fn start_reading(&mut self, state: &SessionState) -> Result<(), ReaderStateError> {
@@ -822,12 +826,12 @@ pub(crate) fn run_interactive_in_session(
                 ReaderScreen::Threads => {
                     let (width, height) = terminal::size()?;
                     let pages = thread_pages(&reader_state.threads, state, height);
-                    reader_state.normalize_page(pages.len());
+                    reader_state.fit_thread_cursor(&pages);
                     render_thread_list(
                         &mut terminal.output,
                         &reader_state.threads,
                         &reader_state.marked_threads,
-                        reader_state.thread_page,
+                        reader_state.thread_cursor,
                         state,
                         &pages,
                         width,
@@ -888,9 +892,10 @@ pub(crate) fn run_interactive_in_session(
                 }
             }
             if asking_catch_up {
-                let (width, _) = terminal::size()?;
+                let (width, height) = terminal::size()?;
+                let row = question_row(&reader_state, state, height);
                 let question = catch_up_question(&reader_state.threads.group_name);
-                write_question(&mut terminal.output, &question, width)?;
+                write_question(&mut terminal.output, row, &question, width)?;
             }
             redraw = false;
         }
@@ -935,43 +940,47 @@ pub(crate) fn run_interactive_in_session(
                     return Ok(ReaderExit::FinishGroup);
                 }
             }
-            ReaderOperation::ToggleThread(letter) => {
+            ReaderOperation::Select(command) => {
                 let (_, height) = terminal::size()?;
                 let pages = thread_pages(&reader_state.threads, state, height);
-                reader_state.normalize_page(pages.len());
-                let updated = pages.get(reader_state.thread_page).and_then(|page| {
-                    reader_state
-                        .toggle_visible_thread(letter, page)
-                        .map(|(row_index, marked)| (page_thread_row_y(page, row_index), marked))
-                });
-                if let Some((Some(row), marked)) = updated {
-                    selector::write_mark(&mut terminal.output, 1, row, marked)?;
-                } else if updated.is_some() {
-                    redraw = true;
+                reader_state.fit_thread_cursor(&pages);
+                let page = pages
+                    .get(reader_state.thread_cursor.page())
+                    .cloned()
+                    .unwrap_or_default();
+                let mark = reader_state
+                    .apply_selector(command, &page)
+                    .map(|(index, marked)| {
+                        page_thread_row_y(&page, index).map(|row| (row, marked))
+                    });
+                match mark {
+                    // The toggled row is off screen.
+                    Some(None) => redraw = true,
+                    mark => selector::show_selection(
+                        &mut terminal.output,
+                        mark.flatten(),
+                        cursor_row(&page, &reader_state.threads, reader_state.thread_cursor),
+                    )?,
                 }
             }
             ReaderOperation::NextPage => {
                 let (_, height) = terminal::size()?;
                 let pages = thread_pages(&reader_state.threads, state, height);
-                let old_page = reader_state.thread_page;
-                reader_state.next_page(pages.len());
-                redraw = old_page != reader_state.thread_page;
+                redraw = reader_state.thread_cursor.next_page(pages.len());
             }
             ReaderOperation::PreviousPage => {
-                let old_page = reader_state.thread_page;
-                reader_state.previous_page();
-                redraw = old_page != reader_state.thread_page;
+                redraw = reader_state.thread_cursor.previous_page();
             }
             ReaderOperation::StartSelectedThreads => {
                 let (_, height) = terminal::size()?;
                 let pages = thread_pages(&reader_state.threads, state, height);
-                reader_state.normalize_page(pages.len());
-                if reader_state.should_start_on_space(pages.len()) {
+                reader_state.fit_thread_cursor(&pages);
+                if reader_state.thread_cursor.is_last_page(pages.len()) {
                     reader_state
                         .start_reading(state)
                         .map_err(ReaderError::State)?;
                 } else {
-                    reader_state.next_page(pages.len());
+                    reader_state.thread_cursor.next_page(pages.len());
                 }
                 redraw = true;
             }
@@ -1070,9 +1079,10 @@ pub(crate) fn run_interactive_in_session(
                 redraw = true;
             }
             ReaderOperation::CatchUp => {
-                let (width, _) = terminal::size()?;
+                let (width, height) = terminal::size()?;
+                let row = question_row(&reader_state, state, height);
                 let question = catch_up_question(&reader_state.threads.group_name);
-                write_question(&mut terminal.output, &question, width)?;
+                write_question(&mut terminal.output, row, &question, width)?;
                 asking_catch_up = true;
             }
             ReaderOperation::Ignore => {}
@@ -1080,8 +1090,32 @@ pub(crate) fn run_interactive_in_session(
     }
 }
 
-/// Replaces the prompt line the cursor is on with `question` in plain video.
-fn write_question(output: &mut impl Write, question: &str, width: u16) -> io::Result<()> {
+/// The row of the prompt a question replaces: on the thread selector, where
+/// the cursor is on a letter, its prompt row; in the article view `None`,
+/// since the cursor is already on the prompt.
+fn question_row(reader_state: &ReaderState, state: &SessionState, height: u16) -> Option<u16> {
+    if reader_state.screen() != ReaderScreen::Threads {
+        return None;
+    }
+    let pages = thread_pages(&reader_state.threads, state, height);
+    let page = pages
+        .get(reader_state.thread_cursor.page())
+        .cloned()
+        .unwrap_or_default();
+    Some(thread_prompt_row(&reader_state.threads, &page, height))
+}
+
+/// Replaces the prompt line at `row`, or the line the cursor is on when
+/// `row` is `None`, with `question` in plain video.
+fn write_question(
+    output: &mut impl Write,
+    row: Option<u16>,
+    question: &str,
+    width: u16,
+) -> io::Result<()> {
+    if let Some(row) = row {
+        queue!(output, MoveTo(0, row))?;
+    }
     queue!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
     selector::write_line(output, question, false, width, false)?;
     output.flush()
@@ -1163,6 +1197,21 @@ impl From<io::Error> for ReaderError {
 mod tests {
     use super::*;
     use crate::state::thread_list::ThreadList;
+
+    impl ReaderState {
+        /// Types `letter` on thread-selector page `page`.
+        fn toggle_letter(&mut self, letter: char, page: &ThreadPage) -> Option<(usize, bool)> {
+            let slot = selector::letter_slot(letter)?;
+            self.apply_selector(SelectorCommand::Select(slot), page)
+        }
+    }
+
+    /// The thread-selector operation for typing `letter`.
+    fn toggle_key(letter: char) -> ReaderOperation {
+        ReaderOperation::Select(SelectorCommand::Select(
+            selector::letter_slot(letter).unwrap(),
+        ))
+    }
 
     fn loaded_article(number: u64, id: &str, parent: Option<&str>) -> LoadedArticle {
         LoadedArticle {
@@ -1281,11 +1330,11 @@ mod tests {
         assert_eq!(selector::selection_letter(23), Some('0'));
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('k'))),
-            ReaderOperation::ToggleThread('k')
+            toggle_key('k')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('0'))),
-            ReaderOperation::ToggleThread('0')
+            toggle_key('0')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Char('j'))),
@@ -1329,7 +1378,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('n'))),
-            ReaderOperation::ToggleThread('n')
+            toggle_key('n')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Char('F'))),
@@ -1337,7 +1386,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('F'))),
-            ReaderOperation::ToggleThread('f')
+            toggle_key('f')
         );
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
@@ -1365,7 +1414,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('v'))),
-            ReaderOperation::ToggleThread('v')
+            toggle_key('v')
         );
 
         let data = thread_session();
@@ -1489,7 +1538,7 @@ mod tests {
         }
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('f'))),
-            ReaderOperation::ToggleThread('f')
+            toggle_key('f')
         );
 
         // Leaving the posting screens, including `q` at the topic prompt,
@@ -1592,18 +1641,15 @@ mod tests {
         let pages = thread_pages(&reader.threads, &data, 6);
         assert_eq!(pages.len(), 3);
 
-        assert_eq!(
-            reader.toggle_visible_thread('a', &pages[0]),
-            Some((0, true))
-        );
+        assert_eq!(reader.toggle_letter('a', &pages[0]), Some((0, true)));
         assert!(reader.marked_threads.contains(&5));
-        assert!(!reader.should_start_on_space(pages.len()));
+        assert!(!reader.thread_cursor.is_last_page(pages.len()));
         let mut output = Vec::new();
         render_thread_list(
             &mut output,
             &reader.threads,
             &reader.marked_threads,
-            reader.thread_page,
+            reader.thread_cursor,
             &data,
             &pages,
             80,
@@ -1614,25 +1660,16 @@ mod tests {
         assert!(rendered.contains("a+"));
         assert!(rendered.contains("\u{1b}[7mcomp.test\u{1b}[0m"));
         assert!(rendered.contains("\u{1b}[7m-- Select Threads"));
-        assert_eq!(
-            reader.toggle_visible_thread('a', &pages[0]),
-            Some((0, false))
-        );
+        assert_eq!(reader.toggle_letter('a', &pages[0]), Some((0, false)));
         assert!(!reader.marked_threads.contains(&5));
-        assert_eq!(
-            reader.toggle_visible_thread('a', &pages[0]),
-            Some((0, true))
-        );
+        assert_eq!(reader.toggle_letter('a', &pages[0]), Some((0, true)));
         assert!(reader.marked_threads.contains(&5));
-        reader.next_page(pages.len());
-        assert_eq!(
-            reader.toggle_visible_thread('b', &pages[1]),
-            Some((3, true))
-        );
+        reader.thread_cursor.next_page(pages.len());
+        assert_eq!(reader.toggle_letter('b', &pages[1]), Some((3, true)));
         assert!(reader.marked_threads.contains(&2));
-        assert!(!reader.should_start_on_space(pages.len()));
-        reader.next_page(pages.len());
-        assert!(reader.should_start_on_space(pages.len()));
+        assert!(!reader.thread_cursor.is_last_page(pages.len()));
+        reader.thread_cursor.next_page(pages.len());
+        assert!(reader.thread_cursor.is_last_page(pages.len()));
         reader.start_reading(&data).unwrap();
 
         assert_eq!(reader.screen(), ReaderScreen::Article);
@@ -1658,12 +1695,9 @@ mod tests {
         assert!(pages.len() > 1);
         assert_eq!(reader.start_marked_threads(&data), Ok(false));
         assert_eq!(reader.screen(), ReaderScreen::Threads);
-        assert_eq!(reader.thread_page, 0);
+        assert_eq!(reader.thread_cursor.page(), 0);
 
-        assert_eq!(
-            reader.toggle_visible_thread('b', &pages[0]),
-            Some((1, true))
-        );
+        assert_eq!(reader.toggle_letter('b', &pages[0]), Some((1, true)));
         assert_eq!(reader.start_marked_threads(&data), Ok(true));
         assert_eq!(reader.screen(), ReaderScreen::Article);
         assert_eq!(reader.reading_threads, [4]);
@@ -1675,13 +1709,13 @@ mod tests {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
         let pages = thread_pages(&reader.threads, &data, 6);
-        assert!(!reader.should_start_on_space(pages.len()));
-        reader.next_page(pages.len());
-        assert_eq!(reader.thread_page, 1);
-        assert!(!reader.should_start_on_space(pages.len()));
-        reader.next_page(pages.len());
-        assert_eq!(reader.thread_page, 2);
-        assert!(reader.should_start_on_space(pages.len()));
+        assert!(!reader.thread_cursor.is_last_page(pages.len()));
+        reader.thread_cursor.next_page(pages.len());
+        assert_eq!(reader.thread_cursor.page(), 1);
+        assert!(!reader.thread_cursor.is_last_page(pages.len()));
+        reader.thread_cursor.next_page(pages.len());
+        assert_eq!(reader.thread_cursor.page(), 2);
+        assert!(reader.thread_cursor.is_last_page(pages.len()));
         reader.start_reading(&data).unwrap();
         assert_eq!(reader.reading_threads, [5, 4, 3, 2, 1]);
     }
@@ -1691,16 +1725,16 @@ mod tests {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
         let small_pages = thread_pages(&reader.threads, &data, 6);
-        reader.previous_page();
-        assert_eq!(reader.thread_page, 0);
-        reader.next_page(small_pages.len());
-        reader.next_page(small_pages.len());
-        reader.next_page(small_pages.len());
-        assert_eq!(reader.thread_page, 2);
+        reader.thread_cursor.previous_page();
+        assert_eq!(reader.thread_cursor.page(), 0);
+        reader.thread_cursor.next_page(small_pages.len());
+        reader.thread_cursor.next_page(small_pages.len());
+        reader.thread_cursor.next_page(small_pages.len());
+        assert_eq!(reader.thread_cursor.page(), 2);
 
         let large_pages = thread_pages(&reader.threads, &data, 20);
-        reader.normalize_page(large_pages.len());
-        assert_eq!(reader.thread_page, 0);
+        reader.fit_thread_cursor(&large_pages);
+        assert_eq!(reader.thread_cursor.page(), 0);
     }
 
     #[test]
@@ -1772,9 +1806,17 @@ mod tests {
                 operation_for_key(ReaderScreen::Article, key(code)),
                 ReaderOperation::ThreadMove(motion)
             );
+            // On the thread selector, `[`/Up and `]`/Down move the cursor.
+            let on_threads = match code {
+                KeyCode::Char(']') | KeyCode::Down => {
+                    ReaderOperation::Select(SelectorCommand::Down)
+                }
+                KeyCode::Char('[') | KeyCode::Up => ReaderOperation::Select(SelectorCommand::Up),
+                _ => ReaderOperation::Ignore,
+            };
             assert_eq!(
                 operation_for_key(ReaderScreen::Threads, key(code)),
-                ReaderOperation::Ignore
+                on_threads
             );
         }
         // Shifted punctuation arrives with the Shift modifier.
@@ -2089,7 +2131,7 @@ mod tests {
     fn catch_up_origins(data: &SessionState) -> [(&'static str, ReaderState); 3] {
         let mut threads = reader_for(data);
         threads.marked_threads.insert(10);
-        threads.thread_page = 1;
+        threads.thread_cursor.next_page(2);
         let mut article = reader_for(data);
         article.marked_threads.insert(10);
         article.start_reading(data).unwrap();
@@ -2129,18 +2171,15 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, typed_key('d')),
-            ReaderOperation::ToggleThread('d')
+            toggle_key('d')
         );
 
         // No thread row is ever given `c`, so the third thread is `d`.
         let data = session_with_threads(3);
         let mut reader = reader_for(&data);
         let pages = thread_pages(&reader.threads, &data, 20);
-        assert_eq!(reader.toggle_visible_thread('c', &pages[0]), None);
-        assert_eq!(
-            reader.toggle_visible_thread('d', &pages[0]),
-            Some((2, true))
-        );
+        assert_eq!(reader.toggle_letter('c', &pages[0]), None);
+        assert_eq!(reader.toggle_letter('d', &pages[0]), Some((2, true)));
     }
 
     #[test]
@@ -2150,14 +2189,31 @@ mod tests {
             "Mark everything in example.news as read? [yn]"
         );
         let mut output = Vec::new();
-        write_question(&mut output, &catch_up_question("example.news"), 80).unwrap();
+        write_question(&mut output, None, &catch_up_question("example.news"), 80).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.ends_with("Mark everything in example.news as read? [yn]"));
         assert!(!text.contains("\u{1b}[7m"));
         // Cut to the terminal width like other prompt lines.
         let mut narrow = Vec::new();
-        write_question(&mut narrow, &catch_up_question("example.news"), 10).unwrap();
+        write_question(&mut narrow, None, &catch_up_question("example.news"), 10).unwrap();
         assert!(String::from_utf8(narrow).unwrap().ends_with("Mark ever…"));
+    }
+
+    #[test]
+    fn catch_up_question_replaces_the_thread_prompt_not_the_cursor_row() {
+        let data = session_with_threads(2);
+        let reader = reader_for(&data);
+        // Two one-row threads: the prompt is on row 5, below a blank row.
+        assert_eq!(question_row(&reader, &data, 20), Some(5));
+        let mut output = Vec::new();
+        write_question(&mut output, Some(5), &catch_up_question("comp.test"), 80).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .starts_with("\u{1b}[6;1H\u{1b}[1G\u{1b}[2K"));
+
+        let mut article = reader_for(&data);
+        article.start_reading(&data).unwrap();
+        assert_eq!(question_row(&article, &data, 20), None);
     }
 
     #[test]
@@ -2332,7 +2388,7 @@ mod tests {
             (Threads, typed_key('<'), Op::PreviousPage),
             (Threads, typed_key(' '), Op::StartSelectedThreads),
             (Threads, key(KeyCode::Enter), Op::StartMarkedThreads),
-            (Threads, typed_key('a'), Op::ToggleThread('a')),
+            (Threads, typed_key('a'), toggle_key('a')),
             (Article, typed_key(' '), Op::NextArticle),
             (Article, typed_key('n'), Op::NextUnreadArticle),
             (Article, typed_key('p'), Op::PreviousUnreadArticle),
@@ -2441,11 +2497,8 @@ mod tests {
         let data = session_with_threads(9);
         let mut reader = reader_for(&data);
         let pages = thread_pages(&reader.threads, &data, 20);
-        assert_eq!(reader.toggle_visible_thread('j', &pages[0]), None);
-        assert_eq!(
-            reader.toggle_visible_thread('k', &pages[0]),
-            Some((8, true))
-        );
+        assert_eq!(reader.toggle_letter('j', &pages[0]), None);
+        assert_eq!(reader.toggle_letter('k', &pages[0]), Some((8, true)));
     }
 
     #[test]
@@ -2505,12 +2558,12 @@ mod tests {
         assert_eq!(pages.len(), 3);
         assert_eq!(roots(&reader), [5, 4, 3, 2, 1]);
         // Mark the threads on the last two pages, then junk from the last.
-        reader.next_page(pages.len());
-        reader.toggle_visible_thread('b', &pages[1]).unwrap();
-        reader.next_page(pages.len());
-        reader.toggle_visible_thread('a', &pages[2]).unwrap();
+        reader.thread_cursor.next_page(pages.len());
+        reader.toggle_letter('b', &pages[1]).unwrap();
+        reader.thread_cursor.next_page(pages.len());
+        reader.toggle_letter('a', &pages[2]).unwrap();
         assert_eq!(reader.marked_threads, BTreeSet::from([2, 1]));
-        assert_eq!(reader.thread_page, 2);
+        assert_eq!(reader.thread_cursor.page(), 2);
 
         assert_eq!(reader.junk_marked_threads(&mut data), Ok(true));
         assert_eq!(roots(&reader), [5, 4, 3]);
@@ -2519,26 +2572,26 @@ mod tests {
         assert!(!data.is_read("comp.test", 3));
         assert_eq!(reader.screen(), ReaderScreen::Threads);
         let pages = thread_pages(&reader.threads, &data, 6);
-        reader.normalize_page(pages.len());
-        assert_eq!(reader.thread_page, 1);
+        reader.fit_thread_cursor(&pages);
+        assert_eq!(reader.thread_cursor.page(), 1);
 
         // Junking everything leaves an empty, still-renderable list.
         for (index, letter) in ['a', 'b'].into_iter().enumerate() {
-            reader.toggle_visible_thread(letter, &pages[0]).unwrap();
+            reader.toggle_letter(letter, &pages[0]).unwrap();
             assert_eq!(reader.marked_threads.len(), index + 1);
         }
-        reader.toggle_visible_thread('a', &pages[1]).unwrap();
+        reader.toggle_letter('a', &pages[1]).unwrap();
         assert_eq!(reader.junk_marked_threads(&mut data), Ok(true));
         assert!(reader.threads.rows.is_empty());
         let pages = thread_pages(&reader.threads, &data, 6);
-        reader.normalize_page(pages.len());
-        assert_eq!(reader.thread_page, 0);
+        reader.fit_thread_cursor(&pages);
+        assert_eq!(reader.thread_cursor.page(), 0);
         let mut output = Vec::new();
         render_thread_list(
             &mut output,
             &reader.threads,
             &reader.marked_threads,
-            reader.thread_page,
+            reader.thread_cursor,
             &data,
             &pages,
             80,
@@ -2553,7 +2606,7 @@ mod tests {
     fn junking_with_no_marked_threads_changes_nothing() {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        reader.next_page(3);
+        reader.thread_cursor.next_page(3);
         let before = reader.clone();
         let mut after = data.clone();
         assert_eq!(reader.junk_marked_threads(&mut after), Ok(false));
