@@ -317,7 +317,11 @@ The article view has four areas:
 
 1. Filtered article headers in the upper left.
 2. A windowed view of the thread hierarchy in the upper right.
-3. The decoded article body.
+3. The decoded article body. When the decoder produces no text because the
+   article has no displayable part (an unsupported content type, a malformed
+   or too deeply nested multipart, or no `text/plain` part; see
+   [decoding.md](./decoding.md)), each reason is shown in its place as
+   `[Cannot show the body: <reason>]`.
 4. A prompt line at the bottom for keyboard input.
 
 ```

@@ -1,4 +1,4 @@
-use crate::decoder::DecodedArticle;
+use crate::decoder::{DecodeIssue, DecodedArticle};
 use crate::state::thread_hierarchy::{
     HierarchyGrid, HierarchyRow, HIERARCHY_HEIGHT, HIERARCHY_WIDTH,
 };
@@ -69,7 +69,7 @@ impl ArticleLayout {
             }
         }
         rows.push(String::new());
-        rows.extend(body_lines(&article.body, width));
+        rows.extend(display_body_lines(article, width));
         Self {
             rows,
             hierarchy: Vec::new(),
@@ -114,7 +114,7 @@ impl ArticleLayout {
         while rows.len() < HIERARCHY_HEIGHT {
             rows.push(String::new());
         }
-        rows.extend(body_lines(&article.body, width));
+        rows.extend(display_body_lines(article, width));
         Self {
             rows,
             hierarchy: hierarchy.window(HIERARCHY_WIDTH, HIERARCHY_HEIGHT),
@@ -244,6 +244,29 @@ fn header_lines(
     });
     lines.push(format!("Lines: {line_count}"));
     lines
+}
+
+/// The body rows, or, when decoding produced no text because the article
+/// has no displayable part, one bracketed row per reason so the article is
+/// not mistaken for an empty one.
+fn display_body_lines(article: &DecodedArticle, width: u16) -> Vec<String> {
+    if !article.body.is_empty() {
+        return body_lines(&article.body, width);
+    }
+    article
+        .issues
+        .iter()
+        .filter(|issue| {
+            matches!(
+                issue,
+                DecodeIssue::UnsupportedContentType { .. }
+                    | DecodeIssue::MalformedMultipart
+                    | DecodeIssue::MultipartDepthExceeded
+                    | DecodeIssue::NoPlainTextPart
+            )
+        })
+        .flat_map(|issue| body_lines(&format!("[Cannot show the body: {issue}]"), width))
+        .collect()
 }
 
 /// Splits a decoded body into terminal rows: tabs expand to 8-column stops,
@@ -438,6 +461,17 @@ mod tests {
             body: vec![b"body".to_vec()],
         };
         decode_article(&raw)
+    }
+
+    /// `headers` and `body` run through the real decoder.
+    fn decoded(headers: &[(&str, &str)], body: &str) -> DecodedArticle {
+        let mut lines = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}").into_bytes())
+            .collect::<Vec<_>>();
+        lines.push(Vec::new());
+        lines.extend(body.split('\n').map(|line| line.as_bytes().to_vec()));
+        decode_article(&RawArticle::parse(&lines).article)
     }
 
     fn article(headers: &[(&str, &str)], body: &str) -> DecodedArticle {
@@ -695,6 +729,32 @@ mod tests {
         assert!(text.contains("comp.test #9 (3 more)\r\n"));
         assert!(text.contains("line 10\r\n"));
         assert!(text.contains("End of art 9 (of 42) [npq]"));
+    }
+
+    #[test]
+    fn an_undisplayable_body_shows_why_in_its_place() {
+        let shown = |headers: &[(&str, &str)], body: &str| {
+            let rows = ArticleLayout::new(&context("comp.test"), &decoded(headers, body), 80)
+                .rows()
+                .to_vec();
+            let blank = rows.iter().position(String::is_empty).unwrap();
+            rows[blank + 1..].to_vec()
+        };
+        assert_eq!(
+            shown(&[("Content-Type", "text/html")], "<p>hi</p>"),
+            ["[Cannot show the body: unsupported content type text/html]"]
+        );
+        assert_eq!(
+            shown(
+                &[("Content-Type", "multipart/mixed; boundary=b")],
+                "--b\n\ntruncated"
+            ),
+            ["[Cannot show the body: malformed multipart article]"]
+        );
+        // Text that decodes despite a charset problem is shown as usual.
+        assert_eq!(shown(&[], "caf\u{e9}"), ["caf\u{e9}"]);
+        // So is a genuinely empty body.
+        assert!(shown(&[], "").is_empty());
     }
 
     #[test]
