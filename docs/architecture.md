@@ -27,29 +27,11 @@ They are not repeated here.
 
 ## Specifications
 
-- [Core model](./model.md): data ownership, groups, articles, threads,
-  newsrc state, session state, pagination, and relationships.
-- [NNTP protocol](./nntp.md): transport, startup, authentication, response
-  parsing, groups, overview, failures, lifecycle, and interoperability.
-- [Decoder](./decoding.md): raw article parsing, MIME, charsets, and decoding
-  diagnostics.
-- [Persistence](./persistence.md): configuration and newsrc storage.
-- [Environment](./environment.md): environment variables that override
-  configuration.
-- [Posting](./posting.md): followup and new-thread composition, editor hand-off, header
-  checks, and sending.
-- [Terminal screens](./screens.md): selector and article-view layouts,
-  interactions, and key bindings.
-- [Runtime and commands](./runtime.md): command dispatch, CLI entry points,
-  instance lifecycle, and open questions.
-- [Testing](./testing.md): fixture strategy, test layers, and critical
-  pseudo-terminal journeys.
+Each subsystem's specification is listed in the
+[documentation index](./README.md).
 
 ## Cross-cutting decisions
 
-- The synchronous NNTP implementation is the initial target. An asynchronous
-  runtime should be adopted only if terminal responsiveness or concurrent I/O
-  requires it.
 - A single NNTP session exists per application instance.
 - Protocol operations return typed success/failure results and do not mutate
   terminal or screen state.

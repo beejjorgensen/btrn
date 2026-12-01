@@ -111,12 +111,10 @@ An unauthenticated server may expose only limited groups. This is a normal serve
 
 ### Low-Level Response Handling — Implemented
 
-Every response should be represented by:
-
-* a numeric status code;
-* the full first-line text;
-* optional multiline data;
-* and a protocol error category.
+Every response is an `NntpResponse`: the numeric status code, the full
+first line as bytes, and the dot-unstuffed multiline data lines (empty for a
+single-line response). A response that cannot be read is a `ProtocolError`
+instead (see [Failure Policy](#failure-policy--in-progress)).
 
 Status ranges should be classified:
 
@@ -143,7 +141,7 @@ Start a group by sending `GROUP <name>` and process `211`:
 * `<count> <first> <last> <group>`
 * if count is inconsistent with the reported range, retain the range and mark count inconsistent for diagnostics.
 
-A `411` response means that the group is unknown or unavailable. No `Group` entry should be created as if the server operation succeeded.
+A `411` response means that the group is unknown or unavailable. It is returned as `GroupSelectionError::UnknownGroup`, and no `GroupSelection` is created.
 
 For group enumeration, prefer `LIST ACTIVE` over issuing repeated `GROUP` commands.
 
@@ -158,7 +156,7 @@ Parse `LIST ACTIVE` each line as:
 
 When metadata for a group is needed:
 
-* use `XOVER <start>-<end>` first when the server capability says `XOVER` or `OVER` is available;
+* use `XOVER <start>-<end>` when `CAPABILITIES` lists `XOVER`, else `OVER <start>-<end>` when it lists `OVER`;
 * use `LISTGROUP <name> <start>-<end>` or `HDR` only if overview is unavailable and a complete article-number strategy is still needed;
 * never infer article presence solely from an overview row.
 
@@ -205,6 +203,8 @@ For the initial implementation:
 
 The recommended default is `10,000` newest unread articles, requested in `1,000`-article chunks. This is a compromise that bounds startup, supports practical thread pages, and can be expanded or loaded older as the user navigates. Article numbers in a group are not assumed to be continuous; unavailable articles are skipped, and a requested range may return fewer rows.
 
+### Article Retrieval — Implemented
+
 Retrieve full metadata or bodies with `HEAD`, `BODY`, or `ARTICLE`.
 
 * `HEAD <article-number>` for filtered headers;
@@ -227,32 +227,37 @@ decoder boundary. Parsing and MIME/charset rules are specified in
 
 ### Failure Policy — In progress
 
-Typed failures are implemented per operation (`ProtocolError`, `AuthenticationError`, `GroupSelectionError`, `OverviewError`, `ArticleError`, and `PostError` in `src/nntp/`). Reconnect and retry are not implemented yet.
+Each operation returns a typed failure, defined in `src/nntp/`:
 
-The failures fall into these categories:
+* `NntpError`, holding a `ProtocolError`: DNS, connection, TLS, socket
+  read/write failure or timeout, an unexpected greeting, malformed status or
+  multiline framing, oversized data, or an unexpected status where the
+  operation types nothing further (such as `CAPABILITIES`);
+* `AuthenticationError`: invalid arguments, a `481`, `482`, `502`, or `503`
+  failure, a `480` challenge, or another status;
+* `GroupSelectionError`: an invalid name, `411`, or a malformed `211`;
+* `OverviewError`: an invalid range, no selected group, capabilities not
+  loaded, no `OVER` or `XOVER`, or another status;
+* `ArticleError`: an invalid number or Message-ID, `423` or `430` as
+  `ArticleNotFound`, or another status;
+* `PostError`: an article line that cannot be framed, `440`, `441`, or
+  another status.
 
-* `TransportError`: connect, TLS, socket read/write, timeout, or abrupt close;
-* `ProtocolError`: malformed status, invalid multiline framing, or oversized data;
-* `ServerTemporaryError`: status `4xx`;
-* `ServerPermanentError`: status `5xx`;
-* `AuthenticationError`;
-* `GroupNotFound`;
-* `ArticleNotFound`;
-* `NotAuthenticated`;
-* `UnsupportedOperation`.
+Every type except `NntpError` wraps transport failures as an `NntpError`.
+Callers decide whether to show a message or change screens. Selection or
+read-state mutations must not occur before a successful operation result.
+`POST` is never retried automatically, either directly or after a
+reconnect. The user resends from the posting menu, and the resend reuses the
+article's generated `Message-ID` (see [posting.md](./posting.md)).
 
-The UI should receive an operation result and decide whether to show a message or transition screens. Protocol code must not alter terminal state.
-
-The default failure policy is:
+#### Retry and reconnect — Planned
 
 * reconnect once after a clean or abrupt transport loss;
 * do not retry permanent `5xx` or malformed protocol responses;
 * retry a server temporary `4xx` no more than once;
 * retry a `480` authentication challenge once after authentication;
 * stop immediately on a second authentication failure;
-* reconnecting must repeat greeting, capabilities, and authentication startup;
-* selection or read-state mutations must not occur before a successful operation result;
-* `POST` is never retried automatically, either directly or after a reconnect. The user resends from the posting menu, and the resend reuses the article's generated `Message-ID` (see [posting.md](./posting.md)).
+* reconnecting must repeat greeting, capabilities, and authentication startup.
 
 ### Posting — Implemented
 
@@ -278,20 +283,12 @@ the server response text kept for display. Fake-server fixtures should
 cover `340`/`240` success, `440`, `441`, dot-stuffed lines, and a
 disconnect during the article transfer.
 
-### Concurrency and Lifecycle — In progress
+### Session — Implemented
 
-Only one NNTP session should exist per application instance.
-
-The NNTP session should own:
-
-* the active socket;
-* greeting and capability state;
-* authentication state;
-* the currently selected group;
-* an operation/result command sequence;
-* the last protocol error.
-
-The session (`NntpSession` in `src/nntp/mod.rs`) exposes one method per operation, each returning a typed result:
+The session (`NntpSession` in `src/nntp/mod.rs`) owns the socket, the
+discovered capabilities and overview format, the selected group, and whether
+posting is allowed. It exposes one method per operation, each returning a
+typed result:
 
 * `connect`, `mode_reader`, `discover_capabilities`, `authenticate`;
 * `list_active`, `group_posting_status`, `select_group`;
@@ -299,13 +296,11 @@ The session (`NntpSession` in `src/nntp/mod.rs`) exposes one method per operatio
 * `article_headers`, `article_body`, `article_headers_by_id`;
 * `post`.
 
-Async implementation is deferred. A synchronous implementation may block for bounded network operations. Tokio or another asynchronous runtime may be adopted only if it becomes necessary for terminal responsiveness or concurrent I/O.
+### Logging — Planned
 
-### Logging and Privacy — In progress
-
-Logs should contain status codes and command names, not full passwords or article bodies.
-
-Logs may contain:
+btrn does not log yet. What must never be logged or persisted, including a
+failed `POST`'s server response text, is in [AGENTS.md](../AGENTS.md). Logs
+may contain:
 
 * server host;
 * status code;
@@ -313,18 +308,6 @@ Logs may contain:
 * elapsed time;
 * article/group names;
 * a safe representation of malformed response data.
-
-Logs must not contain:
-
-* passwords;
-* username if that is considered sensitive;
-* raw authentication arguments;
-* private article bodies;
-* user configuration secrets.
-
-The server's response text for a failed `POST` (`440` or `441`) may be
-shown to the user, with control characters replaced and limited to one
-line, but it must not be logged.
 
 ### Server Interoperability — In progress
 
