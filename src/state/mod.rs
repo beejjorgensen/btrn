@@ -6,7 +6,9 @@ pub mod thread_list;
 
 use crate::model::article::{ArticleMetadata, ArticleMetadataIssue, MessageId};
 use crate::nntp::overview::{OverviewArticle, OverviewRows};
-use crate::persistence::newsrc::{normalize_ranges, ArticleRange, NewsrcEntry, NewsrcState};
+use crate::persistence::newsrc::{
+    caught_up_ranges, normalize_ranges, ArticleRange, NewsrcEntry, NewsrcState,
+};
 use crate::thread::{build_threads, ThreadArticle, ThreadTree};
 use std::collections::BTreeMap;
 
@@ -116,6 +118,28 @@ impl SessionState {
         entry.read_ranges = normalize_ranges(std::mem::take(&mut entry.read_ranges));
         Ok(())
     }
+
+    /// Marks every article from 1 through `last_article` read in `group`,
+    /// replacing its read ranges with [`caught_up_ranges`]. Like
+    /// [`mark_article_read`](Self::mark_article_read) it keeps an existing
+    /// subscription marker and adds a missing group as unsubscribed. With
+    /// `last_article` 0 nothing changes.
+    pub fn catch_up(&mut self, group: &str, last_article: u64) -> Result<(), StateError> {
+        validate_group_name(group)?;
+        if last_article == 0 {
+            return Ok(());
+        }
+        let entry = self
+            .newsrc
+            .entries
+            .entry(group.to_owned())
+            .or_insert_with(|| NewsrcEntry {
+                subscribed: false,
+                read_ranges: Vec::new(),
+            });
+        entry.read_ranges = caught_up_ranges(&entry.read_ranges, last_article);
+        Ok(())
+    }
 }
 
 fn validate_group_name(group: &str) -> Result<(), StateError> {
@@ -193,6 +217,37 @@ mod tests {
             date: None,
             issues: Vec::new(),
         }
+    }
+
+    #[test]
+    fn catching_up_marks_one_through_the_last_article_and_keeps_the_marker() {
+        let mut state = SessionState::default();
+        state.newsrc = NewsrcState::parse("comp.test: 2-4,9,20-30\n").state;
+        state.catch_up("comp.test", 50).unwrap();
+        let entry = state.newsrc.entry("comp.test").unwrap();
+        assert!(entry.subscribed);
+        assert_eq!(entry.read_ranges, [ArticleRange { first: 1, last: 50 }]);
+        assert!((1..=50).all(|number| state.is_read("comp.test", number)));
+        assert!(!state.is_read("comp.test", 51));
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-50\n");
+
+        // Catching up again, or with an empty group, changes nothing.
+        state.catch_up("comp.test", 50).unwrap();
+        state.catch_up("comp.test", 0).unwrap();
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-50\n");
+    }
+
+    #[test]
+    fn catching_up_a_missing_group_adds_it_unsubscribed_unless_it_is_empty() {
+        let mut state = SessionState::default();
+        state.catch_up("alt.empty", 0).unwrap();
+        assert!(state.newsrc.entry("alt.empty").is_none());
+        state.catch_up("alt.new", 7).unwrap();
+        assert_eq!(state.newsrc.serialize(), "alt.new! 1-7\n");
+        assert_eq!(
+            state.catch_up("bad group", 7),
+            Err(StateError::InvalidGroupName)
+        );
     }
 
     #[test]

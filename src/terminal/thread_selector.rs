@@ -29,7 +29,6 @@ pub(crate) fn thread_pages(
     state: &SessionState,
     height: u16,
 ) -> Vec<ThreadPage> {
-    const MAX_PAGE_THREADS: usize = 35;
     let mut pages = Vec::new();
     let capacity = usize::from(height).saturating_sub(4);
     if capacity == 0 {
@@ -41,7 +40,7 @@ pub(crate) fn thread_pages(
         if row.unread_count == 0 {
             continue;
         }
-        if page.entries.len() == MAX_PAGE_THREADS {
+        if page.entries.len() == selector::SELECTION_LETTER_COUNT {
             page.end_index = index;
             pages.push(page);
             page = ThreadPage::default();
@@ -539,10 +538,25 @@ mod tests {
         let threads = unread_threads(&data);
         let pages = thread_pages(&threads, &data, 50);
 
+        // `c` and `q` are commands, leaving 34 letters per page.
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].entries.len(), 35);
-        assert_eq!(assigned_thread_letter(&pages[0], &threads, 34), Some('9'));
-        assert_eq!(assigned_thread_letter(&pages[1], &threads, 35), Some('a'));
+        assert_eq!(pages[0].entries.len(), 34);
+        assert_eq!(pages[1].entries.len(), 2);
+        let letters: Vec<Option<char>> = pages
+            .iter()
+            .flat_map(|page| {
+                page.entries
+                    .iter()
+                    .map(|entry| assigned_thread_letter(page, &threads, entry.index))
+            })
+            .collect();
+        assert_eq!(letters.len(), 36);
+        assert!(letters.iter().all(Option::is_some));
+        assert!(!letters.contains(&Some('c')) && !letters.contains(&Some('q')));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 2), Some('d'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 33), Some('9'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 34), Some('a'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 35), Some('b'));
     }
 
     #[test]

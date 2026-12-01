@@ -3,11 +3,27 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::QueueableCommand;
 use std::io::{self, Write};
 
-pub(crate) fn selection_letter(index: usize) -> Option<char> {
+/// Keys that are commands on a selector screen and are therefore never
+/// given to a row: `c` catches up (thread selector) and `q` quits.
+const COMMAND_LETTERS: [char; 2] = ['c', 'q'];
+
+/// How many rows one selector page can letter; pages hold at most this many.
+pub(crate) const SELECTION_LETTER_COUNT: usize = 34;
+
+fn selection_letters() -> impl Iterator<Item = char> {
     "abcdefghijklmnopqrstuvwxyz0123456789"
         .chars()
-        .filter(|character| *character != 'q')
-        .nth(index)
+        .filter(|character| !COMMAND_LETTERS.contains(character))
+}
+
+pub(crate) fn selection_letter(index: usize) -> Option<char> {
+    selection_letters().nth(index)
+}
+
+/// Whether `letter` can select a row, in either case: a letter or digit that
+/// is not a selector command key.
+pub(crate) fn is_selection_letter(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() && !COMMAND_LETTERS.contains(&letter.to_ascii_lowercase())
 }
 
 pub(crate) fn page_label(index: usize, count: usize, end_index: usize, total: usize) -> String {
@@ -84,13 +100,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_letters_skip_q() {
+    fn selection_letters_skip_command_keys() {
         assert_eq!(selection_letter(0), Some('a'));
-        assert_eq!(selection_letter(16), Some('r'));
-        assert_eq!(selection_letter(24), Some('z'));
-        assert_eq!(selection_letter(25), Some('0'));
-        assert_eq!(selection_letter(34), Some('9'));
-        assert_eq!(selection_letter(35), None);
+        assert_eq!(selection_letter(1), Some('b'));
+        assert_eq!(selection_letter(2), Some('d'));
+        assert_eq!(selection_letter(15), Some('r'));
+        assert_eq!(selection_letter(23), Some('z'));
+        assert_eq!(selection_letter(24), Some('0'));
+        assert_eq!(selection_letter(33), Some('9'));
+        assert_eq!(selection_letter(34), None);
+
+        let letters: Vec<char> = (0..SELECTION_LETTER_COUNT)
+            .map(|index| selection_letter(index).unwrap())
+            .collect();
+        assert_eq!(letters.len(), selection_letters().count());
+        assert!(!letters.contains(&'c') && !letters.contains(&'q'));
+        let unique: std::collections::BTreeSet<char> = letters.iter().copied().collect();
+        assert_eq!(unique.len(), SELECTION_LETTER_COUNT);
+        assert!(letters.iter().all(|letter| is_selection_letter(*letter)));
+    }
+
+    #[test]
+    fn command_keys_are_not_selection_letters_in_either_case() {
+        for letter in ['c', 'C', 'q', 'Q', ' ', '<', '>', '\\'] {
+            assert!(!is_selection_letter(letter), "{letter:?}");
+        }
+        for letter in ['a', 'B', 'z', '0', '9'] {
+            assert!(is_selection_letter(letter), "{letter:?}");
+        }
     }
 
     #[test]

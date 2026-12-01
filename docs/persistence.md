@@ -114,6 +114,20 @@ alt.folklore.computers: 1-236928,236930-2369322,236930
 rec.arts.sf.written: 1-639923
 ```
 
+### Catching up — Implemented
+
+`caught_up_ranges` in `src/persistence/newsrc.rs` computes a caught-up
+group's read ranges from its current ranges and highest article number `n`:
+the single range `1-n`, replacing whatever ranges the group had, including
+ranges past `n`. When `n` is 0 the ranges are returned unchanged, since there
+is nothing to mark. `SessionState::catch_up` applies it to the group's entry,
+keeping an existing `:` or `!` marker and adding a missing group as
+unsubscribed, as marking one article read does. A caught-up group is saved as:
+
+```text
+example.news: 1-n
+```
+
 ### Subscribing — Implemented
 
 `NewsrcState::subscribe` marks a group subscribed, matching its name exactly

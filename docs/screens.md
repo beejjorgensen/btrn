@@ -18,6 +18,12 @@ Selectors can have multiple pages. The footer indicates the current page:
 The selector assigns letters to the visible items on the current page. Letters
 used by commands are skipped. Typing an item's letter toggles its mark.
 
+`c` and `q` are commands, so neither selector ever assigns them, in either
+case, and a page holds at most the 34 remaining letters and digits
+(`selection_letter` and `SELECTION_LETTER_COUNT` in `src/terminal/selector.rs`).
+The newsgroup selector has no `c` command but skips it too, so both selectors
+letter their rows the same way: `a`, `b`, `d`, and so on.
+
 ## Newsgroup Selector — Implemented
 
 ```
@@ -29,8 +35,8 @@ d    38 comp.lang.c
 e    17 comp.os.linux.misc
 f     1 alt.folklore.computers
 g    21 rec.arts.sf.written
-i    68 rec.arts.drwho
-j    16 alt.os.linux
+h    68 rec.arts.drwho
+i    16 alt.os.linux
 
 -- Select a newsgroup (natural order) -- All --
 ```
@@ -278,6 +284,7 @@ Keys:
     start reading them.
 * Return: if any threads are marked, start reading them immediately in display
   order from any page; if none are marked, do nothing.
+* `c`: [catch up](#catching-up--implemented) on the newsgroup, from any page
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
 
@@ -410,10 +417,38 @@ Keys:
   the prompt is followed by `Parent article is not available.` for `[` or
   `Article is not available.` for the others. Each notice lasts until the next
   redraw, and the current article stays selected.
+* `c`: [catch up](#catching-up--implemented) on the newsgroup, at the
+  `--MORE--` prompt or the end-of-article prompt
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))
 * `f`: post a followup without quoting this article, or start a new thread in
   this group (see [posting.md](./posting.md#followup-without-quoting--implemented))
 * Ctrl-C: exit the program (on every screen), saving newsrc
+
+## Catching Up — Implemented
+
+`c` on the thread selector (any page) or in the article view (at the
+`--MORE--` prompt or the end-of-article prompt) replaces the prompt line, on
+the same row and in plain video, with:
+
+```
+Mark everything in example.news as read? [yn]
+```
+
+* `y`: mark every article from 1 through the group's highest article number
+  from `GROUP` read (see
+  [catching up](./persistence.md#catching-up--implemented)), then finish the
+  group as `q` on the thread selector does: in a multi-group reading run,
+  continue to the next selected group; after the last one, or when no more
+  groups are selected, show the newsgroup selector again. Opened with
+  `--interactive --group`, the program exits after saving newsrc.
+* `n` or `Esc`: mark nothing. From the thread selector, redraw it as it was,
+  on the same page with the same marks. From either article prompt, show the
+  article's end-of-article prompt.
+* Ctrl-C exits the program without catching up, saving newsrc.
+* Other keys, including `Y`, `N`, and `c`, are ignored and the question stays,
+  as at the `\g` subscribe question.
+
+A resize redraws the screen and the question.
 
 ## Thread Hierarchy — Implemented
 

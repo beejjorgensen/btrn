@@ -10,14 +10,17 @@ use crate::terminal::article_view::{
     present_article, prompt_line, render_article_page, ArticleLayout, ArticleViewContext,
     HeaderMode,
 };
+use crate::terminal::group_command::{confirm_operation_for_key, ConfirmOperation};
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
 use crate::terminal::thread_selector::{
     assigned_thread_letter, page_thread_row_y, render_thread_list, thread_pages, ThreadPage,
 };
 use crate::thread::ThreadRef;
+use crossterm::cursor::MoveToColumn;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal;
+use crossterm::queue;
+use crossterm::terminal::{self, Clear, ClearType};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -51,6 +54,9 @@ pub enum ReaderOperation {
     /// Ctrl-R (`Filtered`) or `v` (`All`): show the in-memory article again
     /// from its first page with those headers.
     RestartArticle(HeaderMode),
+    /// `c` on the thread selector or either article prompt: ask whether to
+    /// mark everything in the group read.
+    CatchUp,
     /// Ctrl-C: exit the program from any screen.
     Interrupt,
     Ignore,
@@ -65,6 +71,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
     }
     match (screen, key.code) {
         (_, KeyCode::Esc) => ReaderOperation::Quit,
+        (_, KeyCode::Char('c')) => ReaderOperation::CatchUp,
         (ReaderScreen::Threads, KeyCode::Char('q')) => ReaderOperation::FinishGroup,
         (ReaderScreen::Article, KeyCode::Char('q')) => ReaderOperation::Quit,
         (ReaderScreen::Threads, KeyCode::Char('>')) => ReaderOperation::NextPage,
@@ -98,9 +105,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Char(')') | KeyCode::Down) => {
             ReaderOperation::ThreadMove(ThreadMotion::NextSibling)
         }
-        (ReaderScreen::Threads, KeyCode::Char(letter))
-            if letter.is_ascii_alphanumeric() && letter != 'q' =>
-        {
+        (ReaderScreen::Threads, KeyCode::Char(letter)) if selector::is_selection_letter(letter) => {
             ReaderOperation::ToggleThread(letter.to_ascii_lowercase())
         }
         _ => ReaderOperation::Ignore,
@@ -111,6 +116,42 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
 pub(crate) enum ReaderExit {
     FinishGroup,
     QuitApplication,
+}
+
+/// What follows one group's reader in a reading run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterGroup {
+    /// Read the next selected group.
+    NextGroup,
+    /// The run is over; show the newsgroup selector again.
+    GroupSelector,
+    QuitApplication,
+}
+
+/// Where a reading run goes after a group's reader exits with `exit`, with
+/// `groups_remaining` selected groups still to read.
+pub(crate) fn after_group(exit: ReaderExit, groups_remaining: usize) -> AfterGroup {
+    match exit {
+        ReaderExit::QuitApplication => AfterGroup::QuitApplication,
+        ReaderExit::FinishGroup if groups_remaining > 0 => AfterGroup::NextGroup,
+        ReaderExit::FinishGroup => AfterGroup::GroupSelector,
+    }
+}
+
+/// The result of a key at the catch-up question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatchUpStep {
+    /// Keep waiting for `y`, `n`, or `Esc`.
+    Ask,
+    /// Redraw the reader without the question: the thread selector as it
+    /// was, or the article at its end-of-article prompt.
+    Resume,
+    Exit(ReaderExit),
+}
+
+/// The question shown in place of the prompt line after `c`.
+pub(crate) fn catch_up_question(group: &str) -> String {
+    format!("Mark everything in {group} as read? [yn]")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,6 +566,33 @@ impl ReaderState {
         Ok(true)
     }
 
+    /// Acts on `answer` to the catch-up question. `y` marks articles 1
+    /// through the group's highest number read and finishes the group;
+    /// `n` and `Esc` change no read state and move an open article to its
+    /// end-of-article prompt; other keys keep the question.
+    pub(crate) fn answer_catch_up(
+        &mut self,
+        state: &mut SessionState,
+        answer: ConfirmOperation,
+    ) -> Result<CatchUpStep, ReaderStateError> {
+        match answer {
+            ConfirmOperation::Yes => {
+                state
+                    .catch_up(&self.threads.group_name, self.group_last_article)
+                    .map_err(ReaderStateError::State)?;
+                Ok(CatchUpStep::Exit(ReaderExit::FinishGroup))
+            }
+            ConfirmOperation::No => {
+                if self.screen() == ReaderScreen::Article {
+                    self.show_last_article_page();
+                }
+                Ok(CatchUpStep::Resume)
+            }
+            ConfirmOperation::Quit => Ok(CatchUpStep::Exit(ReaderExit::QuitApplication)),
+            ConfirmOperation::Ignore => Ok(CatchUpStep::Ask),
+        }
+    }
+
     pub fn close_article(&mut self, state: &SessionState) {
         self.article_navigation = None;
         self.current_article = None;
@@ -563,6 +631,7 @@ pub(crate) fn run_interactive_in_session(
     posting: &PostingSettings,
 ) -> Result<ReaderExit, ReaderError> {
     let mut redraw = true;
+    let mut asking_catch_up = false;
     loop {
         if redraw {
             match reader_state.screen() {
@@ -623,6 +692,11 @@ pub(crate) fn run_interactive_in_session(
                     reader_state.article_page = page;
                 }
             }
+            if asking_catch_up {
+                let (width, _) = terminal::size()?;
+                let question = catch_up_question(&reader_state.threads.group_name);
+                write_question(&mut terminal.output, &question, width)?;
+            }
             redraw = false;
         }
 
@@ -635,6 +709,20 @@ pub(crate) fn run_interactive_in_session(
             }
             _ => continue,
         };
+        if asking_catch_up {
+            match reader_state
+                .answer_catch_up(state, confirm_operation_for_key(key))
+                .map_err(ReaderError::State)?
+            {
+                CatchUpStep::Ask => {}
+                CatchUpStep::Resume => {
+                    asking_catch_up = false;
+                    redraw = true;
+                }
+                CatchUpStep::Exit(exit) => return Ok(exit),
+            }
+            continue;
+        }
         match operation_for_key(reader_state.screen(), key) {
             ReaderOperation::Quit => {
                 if reader_state.screen() == ReaderScreen::Article {
@@ -771,9 +859,22 @@ pub(crate) fn run_interactive_in_session(
                 reader_state.restart_article(header_mode);
                 redraw = true;
             }
+            ReaderOperation::CatchUp => {
+                let (width, _) = terminal::size()?;
+                let question = catch_up_question(&reader_state.threads.group_name);
+                write_question(&mut terminal.output, &question, width)?;
+                asking_catch_up = true;
+            }
             ReaderOperation::Ignore => {}
         }
     }
+}
+
+/// Replaces the prompt line the cursor is on with `question` in plain video.
+fn write_question(output: &mut impl Write, question: &str, width: u16) -> io::Result<()> {
+    queue!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+    selector::write_line(output, question, false, width, false)?;
+    output.flush()
 }
 
 /// Writes `notice` after the just-drawn `prompt` on the bottom line, cut to
@@ -971,9 +1072,9 @@ mod tests {
 
     #[test]
     fn thread_pager_keys_are_literal_and_screen_specific() {
-        assert_eq!(selector::selection_letter(16), Some('r'));
-        assert_eq!(selector::selection_letter(24), Some('z'));
-        assert_eq!(selector::selection_letter(25), Some('0'));
+        assert_eq!(selector::selection_letter(15), Some('r'));
+        assert_eq!(selector::selection_letter(23), Some('z'));
+        assert_eq!(selector::selection_letter(24), Some('0'));
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('j'))),
             ReaderOperation::ToggleThread('j')
@@ -1660,5 +1761,216 @@ mod tests {
         assert!(!state.is_read("comp.test", 3));
         assert!(state.newsrc.entry("comp.test").is_none());
         assert_eq!(reader.reading_threads, [3]);
+    }
+    /// The reader on each screen `c` works from: the thread selector on its
+    /// second page with a mark, and the article at its MORE prompt and its
+    /// end-of-article prompt.
+    fn catch_up_origins(data: &SessionState) -> [(&'static str, ReaderState); 3] {
+        let mut threads = reader_for(data);
+        threads.marked_threads.insert(10);
+        threads.thread_page = 1;
+        let mut article = reader_for(data);
+        article.marked_threads.insert(10);
+        article.start_reading(data).unwrap();
+        article.set_current_article(10, decoded_body("a\nb\nc"));
+        let mut end = article.clone();
+        end.article_page = 2;
+        [("threads", threads), ("more", article), ("end", end)]
+    }
+
+    fn typed_key(character: char) -> KeyEvent {
+        key(KeyCode::Char(character))
+    }
+
+    #[test]
+    fn c_asks_to_catch_up_on_every_reader_screen_and_never_selects_a_thread() {
+        for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
+            assert_eq!(
+                operation_for_key(screen, typed_key('c')),
+                ReaderOperation::CatchUp
+            );
+            // Ctrl-C still exits rather than catching up.
+            assert_eq!(
+                operation_for_key(
+                    screen,
+                    KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+                ),
+                ReaderOperation::Interrupt
+            );
+        }
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, typed_key('C')),
+            ReaderOperation::Ignore
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, typed_key('Q')),
+            ReaderOperation::Ignore
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, typed_key('d')),
+            ReaderOperation::ToggleThread('d')
+        );
+
+        // No thread row is ever given `c`, so the third thread is `d`.
+        let data = session_with_threads(3);
+        let mut reader = reader_for(&data);
+        let pages = thread_pages(&reader.threads, &data, 20);
+        assert_eq!(reader.toggle_visible_thread('c', &pages[0]), None);
+        assert_eq!(
+            reader.toggle_visible_thread('d', &pages[0]),
+            Some((2, true))
+        );
+    }
+
+    #[test]
+    fn catch_up_question_names_the_group_in_plain_video() {
+        assert_eq!(
+            catch_up_question("example.news"),
+            "Mark everything in example.news as read? [yn]"
+        );
+        let mut output = Vec::new();
+        write_question(&mut output, &catch_up_question("example.news"), 80).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.ends_with("Mark everything in example.news as read? [yn]"));
+        assert!(!text.contains("\u{1b}[7m"));
+        // Cut to the terminal width like other prompt lines.
+        let mut narrow = Vec::new();
+        write_question(&mut narrow, &catch_up_question("example.news"), 10).unwrap();
+        assert!(String::from_utf8(narrow).unwrap().ends_with("Mark ever…"));
+    }
+
+    #[test]
+    fn yes_catches_up_the_group_and_finishes_it_from_every_origin() {
+        for (origin, mut reader) in catch_up_origins(&thread_session()) {
+            let mut data = thread_session();
+            data.newsrc =
+                crate::persistence::newsrc::NewsrcState::parse("comp.test: 1-3,11,40-60\n").state;
+            assert_eq!(
+                reader.answer_catch_up(&mut data, ConfirmOperation::Yes),
+                Ok(CatchUpStep::Exit(ReaderExit::FinishGroup)),
+                "{origin}"
+            );
+            // reader_for gives the group a highest article number of 100.
+            assert_eq!(data.newsrc.serialize(), "comp.test: 1-100\n", "{origin}");
+        }
+    }
+
+    #[test]
+    fn no_and_esc_return_to_the_prior_screen_without_marking_read() {
+        let data = thread_session();
+        for code in [KeyCode::Char('n'), KeyCode::Esc] {
+            let answer = confirm_operation_for_key(key(code));
+            for (origin, before) in catch_up_origins(&data) {
+                let mut reader = before.clone();
+                let mut after = data.clone();
+                assert_eq!(
+                    reader.answer_catch_up(&mut after, answer),
+                    Ok(CatchUpStep::Resume),
+                    "{origin} {code:?}"
+                );
+                assert_eq!(after, data, "{origin}");
+                if origin == "threads" {
+                    // Same page, same marks: the selector exactly as it was.
+                    assert_eq!(reader, before);
+                } else {
+                    // Both article prompts go back to the end-of-article prompt.
+                    assert_eq!(reader.screen(), ReaderScreen::Article);
+                    assert_eq!(reader.selected_article_number(), Some(10));
+                    assert!(reader.cached_article(10).is_some());
+                    let (_, layout) = reader.article_view(&data, 10, 80).unwrap();
+                    let last = layout.page_count(4) - 1;
+                    assert!(last > 0);
+                    assert_eq!(reader.article_page.min(last), last);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_keys_keep_the_catch_up_question_and_ctrl_c_quits() {
+        let data = thread_session();
+        for (origin, before) in catch_up_origins(&data) {
+            for code in [
+                KeyCode::Char('Y'),
+                KeyCode::Char('N'),
+                KeyCode::Char('q'),
+                KeyCode::Char('c'),
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ] {
+                let mut reader = before.clone();
+                let mut after = data.clone();
+                assert_eq!(
+                    reader.answer_catch_up(&mut after, confirm_operation_for_key(key(code))),
+                    Ok(CatchUpStep::Ask),
+                    "{origin} {code:?}"
+                );
+                assert_eq!(reader, before);
+                assert_eq!(after, data);
+            }
+            let mut reader = before.clone();
+            let mut after = data.clone();
+            let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert_eq!(
+                reader.answer_catch_up(&mut after, confirm_operation_for_key(control_c)),
+                Ok(CatchUpStep::Exit(ReaderExit::QuitApplication))
+            );
+            assert_eq!(after, data);
+        }
+    }
+
+    #[test]
+    fn finishing_a_group_reads_the_next_selected_one_or_returns_to_the_selector() {
+        assert_eq!(
+            after_group(ReaderExit::FinishGroup, 2),
+            AfterGroup::NextGroup
+        );
+        assert_eq!(
+            after_group(ReaderExit::FinishGroup, 0),
+            AfterGroup::GroupSelector
+        );
+        assert_eq!(
+            after_group(ReaderExit::QuitApplication, 2),
+            AfterGroup::QuitApplication
+        );
+    }
+
+    /// Drives `c` and an answer through the same dispatch the reader loop
+    /// uses, from each entry point.
+    #[test]
+    fn catch_up_journeys_from_each_entry_point() {
+        let answer = |reader: &mut ReaderState, data: &mut SessionState, typed: char| {
+            assert_eq!(
+                operation_for_key(reader.screen(), typed_key('c')),
+                ReaderOperation::CatchUp
+            );
+            reader
+                .answer_catch_up(data, confirm_operation_for_key(typed_key(typed)))
+                .unwrap()
+        };
+        for (origin, before) in catch_up_origins(&thread_session()) {
+            // `y` in the middle of a run of three groups reads the next one;
+            // in the last group it returns to the newsgroup selector.
+            for (remaining, expected) in
+                [(2, AfterGroup::NextGroup), (0, AfterGroup::GroupSelector)]
+            {
+                let mut data = thread_session();
+                let mut reader = before.clone();
+                let CatchUpStep::Exit(exit) = answer(&mut reader, &mut data, 'y') else {
+                    panic!("{origin}: y should leave the group");
+                };
+                assert_eq!(after_group(exit, remaining), expected, "{origin}");
+                assert!([1, 10, 11, 12]
+                    .iter()
+                    .all(|n| data.is_read("comp.test", *n)));
+            }
+
+            let mut data = thread_session();
+            let mut reader = before.clone();
+            assert_eq!(answer(&mut reader, &mut data, 'x'), CatchUpStep::Ask);
+            assert_eq!(answer(&mut reader, &mut data, 'n'), CatchUpStep::Resume);
+            assert_eq!(reader.screen(), before.screen(), "{origin}");
+            assert!(data.newsrc.entry("comp.test").is_none(), "{origin}");
+        }
     }
 }

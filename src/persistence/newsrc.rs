@@ -219,6 +219,20 @@ pub fn normalize_ranges(mut ranges: Vec<ArticleRange>) -> Vec<ArticleRange> {
     normalized
 }
 
+/// The read ranges after catching up a group whose highest article number is
+/// `last_article`: the single range `1-last_article`, replacing `read_ranges`
+/// whatever they held. With `last_article` 0 there is nothing to mark, so
+/// `read_ranges` are returned unchanged.
+pub fn caught_up_ranges(read_ranges: &[ArticleRange], last_article: u64) -> Vec<ArticleRange> {
+    if last_article == 0 {
+        return read_ranges.to_vec();
+    }
+    vec![ArticleRange {
+        first: 1,
+        last: last_article,
+    }]
+}
+
 /// Overview chunks covering the `unread_limit` highest-numbered unread
 /// articles in the active range `first_article..=last_article`.
 #[cfg(test)]
@@ -754,6 +768,48 @@ mod tests {
         );
         assert!(plan_overview_chunks(1, 20, &read, 0, 0, 1_000).is_empty());
         assert!(plan_overview_chunks(1, 20, &read, 10, 10, 0).is_empty());
+    }
+
+    fn ranges(pairs: &[(u64, u64)]) -> Vec<ArticleRange> {
+        pairs
+            .iter()
+            .map(|&(first, last)| ArticleRange { first, last })
+            .collect()
+    }
+
+    #[test]
+    fn catching_up_replaces_any_read_state_with_one_range() {
+        let expected = ranges(&[(1, 500)]);
+        for before in [
+            ranges(&[]),
+            ranges(&[(1, 120)]),
+            ranges(&[(40, 60)]),
+            ranges(&[(1, 3), (7, 7), (10, 20), (300, 450)]),
+            ranges(&[(1, 500)]),
+            // Ranges past the group's highest number are replaced too.
+            ranges(&[(1, 10), (600, u64::MAX)]),
+        ] {
+            assert_eq!(caught_up_ranges(&before, 500), expected, "{before:?}");
+        }
+        assert_eq!(caught_up_ranges(&[], 1), ranges(&[(1, 1)]));
+        assert_eq!(caught_up_ranges(&[], u64::MAX), ranges(&[(1, u64::MAX)]));
+    }
+
+    #[test]
+    fn catching_up_a_group_with_no_articles_changes_nothing() {
+        assert_eq!(caught_up_ranges(&[], 0), ranges(&[]));
+        let before = ranges(&[(1, 3), (7, 9)]);
+        assert_eq!(caught_up_ranges(&before, 0), before);
+    }
+
+    #[test]
+    fn caught_up_group_serializes_as_one_range() {
+        let mut state = NewsrcState::parse("comp.test: 1-3,7,10-20\nalt.test! 5\n").state;
+        for (group, last_article) in [("comp.test", 42), ("alt.test", 9)] {
+            let entry = state.entries.get_mut(group).unwrap();
+            entry.read_ranges = caught_up_ranges(&entry.read_ranges, last_article);
+        }
+        assert_eq!(state.serialize(), "alt.test! 1-9\ncomp.test: 1-42\n");
     }
 
     #[test]

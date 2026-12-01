@@ -270,7 +270,7 @@ fn run_group_selector(
                 format_args!("newsgroup selector failed: {error}"),
             ),
         };
-        for name in selected_groups {
+        for (index, name) in selected_groups.iter().enumerate() {
             if let Err(error) =
                 terminal::group_selector::render_loading_threads(&mut terminal_session.output, 0)
             {
@@ -279,7 +279,7 @@ fn run_group_selector(
                     format_args!("could not render loading screen: {error}"),
                 );
             }
-            let group = match session.select_group(&name) {
+            let group = match session.select_group(name) {
                 Ok(group) => group,
                 Err(error) => fail_in_terminal(
                     terminal_session,
@@ -322,8 +322,11 @@ fn run_group_selector(
                 Ok(reader_exit) => reader_exit,
                 Err(message) => fail_in_terminal(terminal_session, message),
             };
-            if reader_exit == terminal::reader::ReaderExit::QuitApplication {
-                return;
+            let remaining = selected_groups.len() - index - 1;
+            match terminal::reader::after_group(reader_exit, remaining) {
+                terminal::reader::AfterGroup::QuitApplication => return,
+                terminal::reader::AfterGroup::NextGroup => {}
+                terminal::reader::AfterGroup::GroupSelector => break,
             }
         }
     }

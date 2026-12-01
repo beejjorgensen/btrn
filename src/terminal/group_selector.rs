@@ -42,7 +42,7 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
         KeyCode::Char(' ') => GroupSelectorOperation::StartSelectedGroups,
         KeyCode::Enter => GroupSelectorOperation::StartMarkedGroups,
         KeyCode::Char('\\') => GroupSelectorOperation::OpenCommandPrompt,
-        KeyCode::Char(letter) if letter.is_ascii_alphanumeric() && letter != 'q' => {
+        KeyCode::Char(letter) if selector::is_selection_letter(letter) => {
             GroupSelectorOperation::ToggleGroup(letter.to_ascii_lowercase())
         }
         _ => GroupSelectorOperation::Ignore,
@@ -129,8 +129,9 @@ impl GroupSelectorScreen {
 }
 
 fn group_pages(groups: &GroupSelector, height: u16) -> Vec<GroupPage> {
-    const MAX_PAGE_ITEMS: usize = 35;
-    let capacity = usize::from(height).saturating_sub(4).min(MAX_PAGE_ITEMS);
+    let capacity = usize::from(height)
+        .saturating_sub(4)
+        .min(selector::SELECTION_LETTER_COUNT);
     if capacity == 0 {
         return vec![GroupPage {
             entries: Vec::new(),
@@ -618,6 +619,13 @@ mod tests {
             operation_for_key(key(KeyCode::Char('B'))),
             GroupSelectorOperation::ToggleGroup('b')
         );
+        // `c` is a reader command, so it never selects a group here either.
+        for letter in ['c', 'C'] {
+            assert_eq!(
+                operation_for_key(key(KeyCode::Char(letter))),
+                GroupSelectorOperation::Ignore
+            );
+        }
         let mut release = key(KeyCode::Char('a'));
         release.kind = crossterm::event::KeyEventKind::Release;
         assert_eq!(operation_for_key(release), GroupSelectorOperation::Ignore);
@@ -633,7 +641,7 @@ mod tests {
         assert_eq!(pages[0].end_index, 4);
         assert_eq!(pages[7].entries, [28, 29]);
         assert_eq!(group_row_y(&pages[0], 0), Some(2));
-        assert_eq!(selector::selection_letter(24), Some('z'));
+        assert_eq!(selector::selection_letter(23), Some('z'));
     }
 
     #[test]
@@ -658,6 +666,9 @@ mod tests {
             ["group.00".to_owned(), "group.01".to_owned()]
         );
         assert_eq!(screen.toggle_visible_group('q', &pages[0]), None);
+        assert_eq!(screen.toggle_visible_group('c', &pages[0]), None);
+        // The third row gets `d`, since `c` is skipped.
+        assert_eq!(screen.toggle_visible_group('d', &pages[0]), Some((2, true)));
     }
 
     #[test]
@@ -958,13 +969,33 @@ mod tests {
     }
 
     #[test]
-    fn letters_and_digits_select_group_rows_after_q_is_skipped() {
+    fn letters_and_digits_select_group_rows_after_c_and_q_are_skipped() {
         let mut screen = screen(35);
-        let page = group_pages(&screen.groups, 50).remove(0);
+        let pages = group_pages(&screen.groups, 50);
 
-        assert_eq!(screen.toggle_visible_group('0', &page), Some((25, true)));
-        assert_eq!(screen.toggle_visible_group('9', &page), Some((34, true)));
-        assert_eq!(screen.groups.rows[25].name, "group.25");
-        assert_eq!(screen.groups.rows[34].name, "group.34");
+        // 34 letters fit on a page, so the 35th group starts the next page.
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].entries.len(), 34);
+        assert_eq!(pages[1].entries, [34]);
+        let rendered: Vec<Option<char>> = (0..pages[0].entries.len())
+            .map(selector::selection_letter)
+            .collect();
+        assert!(rendered.iter().all(Option::is_some));
+        assert!(!rendered.contains(&Some('c')) && !rendered.contains(&Some('q')));
+
+        assert_eq!(
+            screen.toggle_visible_group('0', &pages[0]),
+            Some((24, true))
+        );
+        assert_eq!(
+            screen.toggle_visible_group('9', &pages[0]),
+            Some((33, true))
+        );
+        assert_eq!(
+            screen.toggle_visible_group('a', &pages[1]),
+            Some((34, true))
+        );
+        assert_eq!(screen.groups.rows[24].name, "group.24");
+        assert_eq!(screen.groups.rows[33].name, "group.33");
     }
 }

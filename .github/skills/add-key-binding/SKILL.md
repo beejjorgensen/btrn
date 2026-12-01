@@ -30,9 +30,9 @@ screen-specific arms. Don't rebind them per screen.
 4. Put the behavior in a `ReaderState` (or selector-state) method that takes `&SessionState` and needs no terminal or socket. Network work goes in a separate function the loop calls, like `fetch_metadata_by_id`.
 5. In the screen loop, call that method and set `redraw` only when something visible changed. For a one-line message, set `reader_state.notice`; it is shown after the prompt on the next redraw and then cleared.
 6. **Letters and digits on a selector screen collide with row letters.** If the key is alphanumeric on the thread or newsgroup selector, in either case:
-   * exclude it in `selection_letter` in `src/terminal/selector.rs`;
-   * add it to the guard in that screen's toggle arm (`letter != 'q'`), since those arms lowercase what they receive, so `Q` collides with `q`;
-   * update `selection_letters_skip_q`, `thread_selector_uses_digits_after_available_letters` (in `src/terminal/thread_selector.rs`), and `letters_and_digits_select_group_rows_after_q_is_skipped`.
+   * add it to `COMMAND_LETTERS` in `src/terminal/selector.rs` and lower `SELECTION_LETTER_COUNT` to match; both selectors skip it in `selection_letter`, cap their pages at that count, and stop toggling it in either case through `is_selection_letter`;
+   * map the key in `operation_for_key` before the toggle arm;
+   * update `selection_letters_skip_command_keys`, `thread_selector_uses_digits_after_available_letters` (in `src/terminal/thread_selector.rs`), and `letters_and_digits_select_group_rows_after_c_and_q_are_skipped`, and any test that names a letter by its index.
 
    On the article view, letters are free.
 7. Never mark an article read from a key handler unless the operation is an explicit mark-read; presentation marks read on its own.
