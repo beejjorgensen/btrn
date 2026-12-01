@@ -190,18 +190,6 @@ fn config_error(input: &str, error: &toml::de::Error) -> ConfigError {
 }
 
 impl Config {
-    pub fn from_environment() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let mut config = Self::with_paths(home.join(".config/btrn"), "vim".to_owned());
-        config.apply_environment(
-            environment_value(&EDITOR_VARIABLES),
-            environment_value(&ORGANIZATION_VARIABLES),
-        );
-        config
-    }
-
     /// Loads `config.toml`, then lets the environment override the editor and
     /// organization.
     pub fn load() -> Result<Self, ConfigError> {
@@ -340,12 +328,6 @@ impl Config {
             username: username.clone(),
             password,
         }))
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::from_environment()
     }
 }
 

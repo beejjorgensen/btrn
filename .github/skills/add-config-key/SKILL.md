@@ -17,12 +17,12 @@ is rejected as unknown. Follow the
 3. Add the TOML name to `KNOWN_KEYS` and bump the array length, as in `[&str; 15]`. Unknown-key errors and line numbers depend on this list.
 4. Add an `Option<...>` field with the same name to `struct ConfigFile`, using the TOML-facing type:
    * a port uses `NonZeroU16`;
-   * seconds use `u64`;
+   * seconds, and sizes that must be positive, use `NonZeroU64` or `NonZeroUsize`; a size where `0` means off uses `usize`;
    * a command or editor uses `CommandValue`, which accepts a string or an array.
 5. Apply it in `Config::apply_toml` with an `if let Some(...)` block. Convert there, for example `Duration::from_secs`, or `CommandValue::into_words` for commands.
 6. If an environment variable overrides it:
    * add a `*_VARIABLES` constant listing the `BTRN_` name first;
-   * pass `environment_value(&...)` from both `Config::from_environment` and `Config::load`;
+   * pass `environment_value(&...)` from `Config::load`;
    * extend `Config::apply_environment`.
 
    Empty variables already count as unset.
