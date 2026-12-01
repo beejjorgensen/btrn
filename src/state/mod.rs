@@ -142,6 +142,22 @@ impl SessionState {
             let top = tree.top(&ThreadRef::Article(article_number));
             articles.extend(tree.walk_articles(&top));
         }
+        self.mark_articles_read(group, articles)
+    }
+
+    /// Marks each of `articles` read in `group` with
+    /// [`mark_article_read`](Self::mark_article_read). The group and every
+    /// number are checked before anything is marked.
+    pub fn mark_articles_read(
+        &mut self,
+        group: &str,
+        articles: impl IntoIterator<Item = u64>,
+    ) -> Result<(), StateError> {
+        validate_group_name(group)?;
+        let articles = articles.into_iter().collect::<Vec<_>>();
+        if articles.contains(&0) {
+            return Err(StateError::InvalidArticleNumber);
+        }
         for article_number in articles {
             self.mark_article_read(group, article_number)?;
         }
@@ -308,6 +324,25 @@ mod tests {
             state.mark_threads_read("comp.other", [1]),
             Err(StateError::GroupNotLoaded)
         );
+    }
+
+    #[test]
+    fn marking_articles_read_marks_only_those_and_keeps_the_marker() {
+        let mut state = SessionState::default();
+        state.newsrc = NewsrcState::parse("comp.test: 1\n").state;
+        state.mark_articles_read("comp.test", [3, 2, 7]).unwrap();
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-3,7\n");
+
+        // Nothing is marked when any number or the group is invalid.
+        assert_eq!(
+            state.mark_articles_read("comp.test", [9, 0]),
+            Err(StateError::InvalidArticleNumber)
+        );
+        assert_eq!(
+            state.mark_articles_read("bad group", [9]),
+            Err(StateError::InvalidGroupName)
+        );
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-3,7\n");
     }
 
     #[test]

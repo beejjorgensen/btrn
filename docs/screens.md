@@ -427,6 +427,13 @@ Keys:
   end-of-article prompt: mark every loaded article in it read, then show the
   next thread in the reading run, or return to the thread selector, without
   the junked thread, after the last one
+* `,`: catch up the subtree, at the `--MORE--` prompt or the end-of-article
+  prompt: mark the current article and every loaded reply below it read, then
+  show the next unread article after it in the thread, in `n`'s order and
+  without wrapping. With none, show the first unread article of the next
+  thread in the reading run that has one, skipping fully read threads, or
+  return to the thread selector. Unlike `J` it leaves the rest of the thread
+  unread, and unlike `n` it marks articles read and skips fully read threads.
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))
 * `f`: post a followup without quoting this article, or start a new thread in
   this group (see [posting.md](./posting.md#followup-without-quoting--implemented))

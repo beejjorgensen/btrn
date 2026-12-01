@@ -113,6 +113,14 @@ and previous operations move across all known articles; next/previous unread
 operations skip read articles and do not wrap at either end. Navigation itself
 does not mutate read state.
 
+`plan_subtree_catch_up` in the same module plans the article view's `,`
+command without mutating anything: it returns the selected article and its
+loaded descendants (`ThreadTree::walk_articles` from that article, through
+placeholders) as `SubtreeCatchUp::articles`, and a `SubtreeAdvance` chosen as
+if those were already read: the next unread article in the thread, the first
+unread article of a later reading thread, or the thread selector.
+`ReaderState` applies the plan.
+
 ### NewsrcState — Implemented
 
 Persistent subscription and read-range state is specified in

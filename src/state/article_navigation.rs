@@ -1,5 +1,6 @@
 use super::{SessionState, StateError};
 use crate::thread::ThreadRef;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArticleNavigation {
@@ -14,14 +15,7 @@ impl ArticleNavigation {
         group: &str,
         root_article_number: u64,
     ) -> Result<Self, StateError> {
-        super::validate_group_name(group)?;
-        let group_state = state.groups.get(group).ok_or(StateError::GroupNotLoaded)?;
-        let tree = &group_state.threads;
-        if tree.thread_first_article(root_article_number) != Some(root_article_number) {
-            return Err(StateError::ThreadNotLoaded);
-        }
-        let top = tree.top(&ThreadRef::Article(root_article_number));
-        let article_numbers = tree.walk_articles(&top);
+        let article_numbers = thread_articles(state, group, root_article_number)?;
         let selected_index = article_numbers
             .iter()
             .position(|number| !state.is_read(group, *number))
@@ -65,11 +59,16 @@ impl ArticleNavigation {
     }
 
     pub fn next_unread_article(&mut self, state: &SessionState) -> Option<u64> {
-        let start = self.selected_index?.checked_add(1)?;
-        let index = (start..self.article_numbers.len())
-            .find(|index| !state.is_read(&self.group_name, self.article_numbers[*index]))?;
+        let index = self.next_unread_index(|number| !state.is_read(&self.group_name, number))?;
         self.selected_index = Some(index);
         self.selected_article_number()
+    }
+
+    /// The index of the first article after the selected one, in thread
+    /// order, for which `is_unread` holds. The search does not wrap.
+    fn next_unread_index(&self, is_unread: impl Fn(u64) -> bool) -> Option<usize> {
+        let start = self.selected_index?.checked_add(1)?;
+        (start..self.article_numbers.len()).find(|index| is_unread(self.article_numbers[*index]))
     }
 
     pub fn previous_unread_article(&mut self, state: &SessionState) -> Option<u64> {
@@ -79,6 +78,96 @@ impl ArticleNavigation {
         self.selected_index = Some(index);
         self.selected_article_number()
     }
+}
+
+/// The loaded articles of the thread whose first article is
+/// `root_article_number`, in thread order.
+fn thread_articles(
+    state: &SessionState,
+    group: &str,
+    root_article_number: u64,
+) -> Result<Vec<u64>, StateError> {
+    super::validate_group_name(group)?;
+    let group_state = state.groups.get(group).ok_or(StateError::GroupNotLoaded)?;
+    let tree = &group_state.threads;
+    if tree.thread_first_article(root_article_number) != Some(root_article_number) {
+        return Err(StateError::ThreadNotLoaded);
+    }
+    let top = tree.top(&ThreadRef::Article(root_article_number));
+    Ok(tree.walk_articles(&top))
+}
+
+/// Where `,` goes after marking a subtree read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtreeAdvance {
+    /// The next unread article in the current thread, in the order `n` uses.
+    NextArticle(u64),
+    /// The first unread article of the reading thread at `reading_index`.
+    NextThread {
+        reading_index: usize,
+        article_number: u64,
+    },
+    ThreadSelector,
+}
+
+/// The read-state change and navigation for `,` on the selected article.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtreeCatchUp {
+    /// The selected article and its loaded descendants, in thread order.
+    pub articles: Vec<u64>,
+    pub advance: SubtreeAdvance,
+}
+
+/// Plans `,`: mark the selected article and its loaded descendants read, then
+/// go to the next unread article after it in the thread (forward only, as
+/// `n` does), else the first unread article of the next reading thread after
+/// `reading_index` that has one, else the thread selector. Nothing in
+/// `state` changes; the subtree is treated as read while choosing.
+pub fn plan_subtree_catch_up(
+    state: &SessionState,
+    navigation: &ArticleNavigation,
+    reading_threads: &[u64],
+    reading_index: usize,
+) -> Result<SubtreeCatchUp, StateError> {
+    let group = navigation.group_name.as_str();
+    let current = navigation
+        .selected_article_number()
+        .ok_or(StateError::ThreadNotLoaded)?;
+    let tree = &state
+        .groups
+        .get(group)
+        .ok_or(StateError::GroupNotLoaded)?
+        .threads;
+    if !tree.nodes.contains_key(&current) {
+        return Err(StateError::ThreadNotLoaded);
+    }
+    let articles = tree.walk_articles(&ThreadRef::Article(current));
+    let subtree = articles.iter().copied().collect::<BTreeSet<_>>();
+    let is_unread = |number: u64| !subtree.contains(&number) && !state.is_read(group, number);
+
+    let advance = if let Some(index) = navigation.next_unread_index(is_unread) {
+        SubtreeAdvance::NextArticle(navigation.article_numbers[index])
+    } else {
+        let mut advance = SubtreeAdvance::ThreadSelector;
+        for (index, root) in reading_threads
+            .iter()
+            .enumerate()
+            .skip(reading_index.saturating_add(1))
+        {
+            if let Some(article_number) = thread_articles(state, group, *root)?
+                .into_iter()
+                .find(|number| is_unread(*number))
+            {
+                advance = SubtreeAdvance::NextThread {
+                    reading_index: index,
+                    article_number,
+                };
+                break;
+            }
+        }
+        advance
+    };
+    Ok(SubtreeCatchUp { articles, advance })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +339,200 @@ mod tests {
         assert_eq!(
             first_unread_article_for_thread_root(&state, "comp.test", 6),
             Err(ThreadRootError::NotRoot)
+        );
+    }
+
+    fn article_with_references(number: u64, id: &str, references: &[&str]) -> LoadedArticle {
+        let mut loaded = article(number, id, None);
+        loaded.metadata.references = references
+            .iter()
+            .map(|value| MessageId::parse(format!("<{value}>").as_bytes()).unwrap())
+            .collect();
+        loaded
+    }
+
+    /// Thread 10, in walk order 10 20 30 35 (?) 50 40 45:
+    ///
+    /// ```text
+    /// 10 ─┬─ 20 ─┬─ 30
+    ///     │      ├─ 35
+    ///     │      └─ (?) ── 50
+    ///     └─ 40 ─── 45
+    /// ```
+    ///
+    /// then thread 60 ── 61, thread 70 alone, and thread 80, 81 under an
+    /// expired placeholder.
+    fn subtree_state() -> SessionState {
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    article(10, "root", None),
+                    article(20, "a", Some("root")),
+                    article(30, "a1", Some("a")),
+                    article(35, "a2", Some("a")),
+                    article_with_references(50, "a3", &["root", "a", "gone"]),
+                    article(40, "b", Some("root")),
+                    article(45, "b1", Some("b")),
+                    article(60, "second", None),
+                    article(61, "second-reply", Some("second")),
+                    article(70, "third", None),
+                    article(80, "fourth-a", Some("expired")),
+                    article(81, "fourth-b", Some("expired")),
+                ],
+            )
+            .unwrap();
+        state
+    }
+
+    const ALL_A: [u64; 7] = [10, 20, 30, 35, 50, 40, 45];
+    const READING: [u64; 4] = [10, 60, 70, 80];
+
+    #[test]
+    fn subtree_catch_up_plans_marking_and_navigation() {
+        use SubtreeAdvance::{NextArticle, NextThread, ThreadSelector};
+        let next = |reading_index, article_number| NextThread {
+            reading_index,
+            article_number,
+        };
+        // (case, already read, current, reading threads, expected subtree,
+        // expected advance)
+        let cases: &[(&str, &[u64], u64, &[u64], &[u64], SubtreeAdvance)] = &[
+            (
+                "leaf marks only itself",
+                &[],
+                30,
+                &READING,
+                &[30],
+                NextArticle(35),
+            ),
+            (
+                "inner node marks its replies, including under a placeholder",
+                &[],
+                20,
+                &READING,
+                &[20, 30, 35, 50],
+                NextArticle(40),
+            ),
+            (
+                "leaf under a placeholder moves on to its uncle",
+                &[],
+                50,
+                &READING,
+                &[50],
+                NextArticle(40),
+            ),
+            (
+                "root marks the whole thread and opens the next",
+                &[],
+                10,
+                &READING,
+                &ALL_A,
+                next(1, 60),
+            ),
+            (
+                "root of the only selected thread returns to the selector",
+                &[],
+                10,
+                &[10],
+                &ALL_A,
+                ThreadSelector,
+            ),
+            (
+                "unread only before the subtree is left behind, as with n",
+                &[],
+                40,
+                &READING,
+                &[40, 45],
+                next(1, 60),
+            ),
+            (
+                "unread sibling after a read ancestor is next",
+                &[10, 20, 30],
+                35,
+                &READING,
+                &[35],
+                NextArticle(50),
+            ),
+            (
+                "already-read replies are still listed",
+                &[30, 35, 50, 40, 45],
+                20,
+                &READING,
+                &[20, 30, 35, 50],
+                next(1, 60),
+            ),
+            (
+                "next thread starts at its first unread article",
+                &[60],
+                10,
+                &READING,
+                &ALL_A,
+                next(1, 61),
+            ),
+            (
+                "fully read next thread is skipped",
+                &[60, 61],
+                10,
+                &READING,
+                &ALL_A,
+                next(2, 70),
+            ),
+            (
+                "every later thread read returns to the selector",
+                &[60, 61, 70, 80, 81],
+                10,
+                &READING,
+                &ALL_A,
+                ThreadSelector,
+            ),
+            (
+                "thread under an expired placeholder moves forward",
+                &[],
+                80,
+                &READING,
+                &[80],
+                NextArticle(81),
+            ),
+            (
+                "last selected thread returns to the selector",
+                &[],
+                81,
+                &READING,
+                &[81],
+                ThreadSelector,
+            ),
+        ];
+        for (case, read, current, reading, articles, advance) in cases {
+            let mut state = subtree_state();
+            for number in *read {
+                state.mark_article_read("comp.test", *number).unwrap();
+            }
+            let root = state.groups["comp.test"]
+                .threads
+                .thread_first_article(*current)
+                .unwrap();
+            let reading_index = reading.iter().position(|r| *r == root).unwrap();
+            let mut navigation = ArticleNavigation::from_thread(&state, "comp.test", root).unwrap();
+            assert!(navigation.select_article(*current), "{case}");
+            let before = state.clone();
+
+            let plan = plan_subtree_catch_up(&state, &navigation, reading, reading_index)
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(plan.articles, *articles, "{case}");
+            assert_eq!(plan.advance, *advance, "{case}");
+            assert_eq!(state, before, "{case}: planning changes nothing");
+        }
+    }
+
+    #[test]
+    fn subtree_catch_up_needs_a_selected_article() {
+        let state = subtree_state();
+        let navigation = ArticleNavigation::default();
+        assert_eq!(
+            plan_subtree_catch_up(&state, &navigation, &READING, 0),
+            Err(StateError::ThreadNotLoaded)
         );
     }
 

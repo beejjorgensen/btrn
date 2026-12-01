@@ -123,7 +123,8 @@ and moves on to the next selected group (see
 [docs/screens.md](docs/screens.md#catching-up--implemented)). `J` junks
 threads: in an article it marks the whole thread read and moves to the next
 thread; on the thread list it marks the `+`-marked threads read and removes
-them.
+them. `,` in an article marks it and its replies read and moves to the next
+unread article.
 
 The group command loads the configured newest-unread overview window, builds
 threads, and prints each thread's unread/total count and subject. To print the

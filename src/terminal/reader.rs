@@ -2,7 +2,7 @@ use crate::decoder;
 use crate::model::article::{ArticleMetadata, MessageId, RawArticle};
 use crate::nntp::{ArticleError, NntpSession};
 use crate::posting::PostingSettings;
-use crate::state::article_navigation::ArticleNavigation;
+use crate::state::article_navigation::{plan_subtree_catch_up, ArticleNavigation, SubtreeAdvance};
 use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
 use crate::state::thread_list::ThreadList;
 use crate::state::{LoadedArticle, SessionState, StateError};
@@ -60,6 +60,9 @@ pub enum ReaderOperation {
     /// `J`: mark the current thread read and go to the next thread, or on
     /// the thread selector mark the marked threads read.
     Junk,
+    /// `,` in the article view: mark the current article and its replies
+    /// read, then go to the next unread article in the thread or reading run.
+    CatchUpSubtree,
     /// Ctrl-C: exit the program from any screen.
     Interrupt,
     Ignore,
@@ -86,6 +89,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Char('n')) => ReaderOperation::NextUnreadArticle,
         (ReaderScreen::Article, KeyCode::Char('p')) => ReaderOperation::PreviousUnreadArticle,
         (ReaderScreen::Article, KeyCode::Backspace) => ReaderOperation::CloseArticle,
+        (ReaderScreen::Article, KeyCode::Char(',')) => ReaderOperation::CatchUpSubtree,
         (ReaderScreen::Article, KeyCode::Char('r'))
             if key.modifiers.contains(KeyModifiers::CONTROL) =>
         {
@@ -615,6 +619,42 @@ impl ReaderState {
         Ok(())
     }
 
+    /// `,` in the article view: marks the current article and its loaded
+    /// replies read, then selects the next unread article after it in the
+    /// thread, else opens the next reading thread with an unread article,
+    /// else returns to the thread selector.
+    fn catch_up_subtree(&mut self, state: &mut SessionState) -> Result<(), ReaderStateError> {
+        let navigation = self
+            .article_navigation
+            .as_ref()
+            .ok_or(ReaderStateError::NoArticleSelected)?;
+        let plan = plan_subtree_catch_up(
+            state,
+            navigation,
+            &self.reading_threads,
+            self.reading_thread_index,
+        )
+        .map_err(ReaderStateError::State)?;
+        state
+            .mark_articles_read(&self.threads.group_name, plan.articles)
+            .map_err(ReaderStateError::State)?;
+        match plan.advance {
+            SubtreeAdvance::NextArticle(article_number) => {
+                self.select_article(article_number);
+            }
+            SubtreeAdvance::NextThread {
+                reading_index,
+                article_number,
+            } => {
+                self.reading_thread_index = reading_index;
+                self.open_reading_thread(state)?;
+                self.select_article(article_number);
+            }
+            SubtreeAdvance::ThreadSelector => self.close_article(state),
+        }
+        Ok(())
+    }
+
     /// `J` on the thread selector: marks the marked threads read and drops
     /// them, and their marks, from the list. Returns false, changing
     /// nothing, when none are marked.
@@ -915,6 +955,12 @@ pub(crate) fn run_interactive_in_session(
                         .junk_marked_threads(state)
                         .map_err(ReaderError::State)?
                 };
+            }
+            ReaderOperation::CatchUpSubtree => {
+                reader_state
+                    .catch_up_subtree(state)
+                    .map_err(ReaderError::State)?;
+                redraw = true;
             }
             ReaderOperation::CatchUp => {
                 let (width, _) = terminal::size()?;
@@ -2037,6 +2083,128 @@ mod tests {
             .iter()
             .map(|row| row.root_article_number)
             .collect()
+    }
+
+    #[test]
+    fn comma_catches_up_a_subtree_only_in_the_article_view() {
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, typed_key(',')),
+            ReaderOperation::CatchUpSubtree
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, typed_key(',')),
+            ReaderOperation::Ignore
+        );
+    }
+
+    #[test]
+    fn existing_reader_keys_keep_their_operations() {
+        use ReaderOperation as Op;
+        use ReaderScreen::{Article, Threads};
+        let cases = [
+            (Threads, key(KeyCode::Esc), Op::Quit),
+            (Article, key(KeyCode::Esc), Op::Quit),
+            (Threads, typed_key('q'), Op::FinishGroup),
+            (Article, typed_key('q'), Op::Quit),
+            (Threads, typed_key('c'), Op::CatchUp),
+            (Article, typed_key('c'), Op::CatchUp),
+            (Threads, typed_key('J'), Op::Junk),
+            (Article, typed_key('J'), Op::Junk),
+            (Threads, typed_key('>'), Op::NextPage),
+            (Threads, typed_key('<'), Op::PreviousPage),
+            (Threads, typed_key(' '), Op::StartSelectedThreads),
+            (Threads, key(KeyCode::Enter), Op::StartMarkedThreads),
+            (Threads, typed_key('a'), Op::ToggleThread('a')),
+            (Article, typed_key(' '), Op::NextArticle),
+            (Article, typed_key('n'), Op::NextUnreadArticle),
+            (Article, typed_key('p'), Op::PreviousUnreadArticle),
+            (Article, key(KeyCode::Backspace), Op::CloseArticle),
+            (Article, typed_key('r'), Op::Redraw),
+            (Article, typed_key('v'), Op::RestartArticle(HeaderMode::All)),
+            (Article, typed_key('F'), Op::Followup),
+            (Article, typed_key('f'), Op::UnquotedPost),
+            (
+                Article,
+                typed_key('['),
+                Op::ThreadMove(ThreadMotion::Parent),
+            ),
+            (
+                Article,
+                typed_key(']'),
+                Op::ThreadMove(ThreadMotion::FirstChild),
+            ),
+            (
+                Article,
+                typed_key('('),
+                Op::ThreadMove(ThreadMotion::PreviousSibling),
+            ),
+            (
+                Article,
+                typed_key(')'),
+                Op::ThreadMove(ThreadMotion::NextSibling),
+            ),
+            (Article, typed_key('.'), Op::Ignore),
+            (Article, typed_key('<'), Op::Ignore),
+        ];
+        for (screen, pressed, operation) in cases {
+            assert_eq!(operation_for_key(screen, pressed), operation, "{pressed:?}");
+        }
+    }
+
+    #[test]
+    fn comma_on_a_leaf_marks_it_and_selects_the_next_unread_in_the_thread() {
+        // 10 has replies 11 and 12; thread 1 follows.
+        let mut data = SessionState::default();
+        data.load_articles(
+            "comp.test",
+            [
+                loaded_article(10, "root", None),
+                loaded_article(11, "reply-1", Some("root")),
+                loaded_article(12, "reply-2", Some("root")),
+                loaded_article(1, "other", None),
+            ],
+        )
+        .unwrap();
+        let mut reader = reader_for(&data);
+        reader.start_reading(&data).unwrap();
+        assert!(reader.select_article(11));
+
+        reader.catch_up_subtree(&mut data).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.selected_article_number(), Some(12));
+        assert_eq!(reader.reading_thread_index, 0);
+        assert_eq!(data.newsrc.serialize(), "comp.test! 11\n");
+    }
+
+    #[test]
+    fn comma_marks_the_subtree_then_opens_the_next_thread_then_the_selector() {
+        let mut data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.start_reading(&data).unwrap();
+        assert_eq!(reader.reading_threads, [10, 1]);
+        assert!(reader.select_article(11));
+        reader.set_current_article(11, decoded_body("a"));
+
+        // 11 and its reply 12 are marked; the unread root 10 is earlier in
+        // the thread, so, as with `n`, the next thread opens.
+        reader.catch_up_subtree(&mut data).unwrap();
+        assert_eq!(data.newsrc.serialize(), "comp.test! 11-12\n");
+        assert!(!data.is_read("comp.test", 10));
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.reading_thread_index, 1);
+        assert_eq!(reader.selected_article_number(), Some(1));
+        // Presenting the next article, not `,`, marks it read.
+        assert!(!data.is_read("comp.test", 1));
+
+        // In the last thread, `,` returns to the selector, which drops the
+        // thread now fully read and keeps the partly read one.
+        reader.catch_up_subtree(&mut data).unwrap();
+        assert_eq!(data.newsrc.serialize(), "comp.test! 1,11-12\n");
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert!(reader.current_article.is_none());
+        assert!(reader.reading_threads.is_empty());
+        assert_eq!(roots(&reader), [10]);
+        assert_eq!(reader.threads.rows[0].unread_count, 1);
     }
 
     #[test]
