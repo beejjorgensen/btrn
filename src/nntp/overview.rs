@@ -1,4 +1,4 @@
-use super::{NntpError, NntpResponse};
+use super::{parse_decimal, NntpError, NntpResponse};
 use crate::model::article::{message_id_tokens, MessageId};
 use crate::persistence::newsrc::ArticleRange;
 use std::collections::BTreeMap;
@@ -118,7 +118,7 @@ pub fn parse_overview_rows(
 
     for (index, line) in lines.iter().enumerate() {
         let mut columns = line.split(|byte| *byte == b'\t');
-        let number = columns.next().and_then(parse_number);
+        let number = columns.next().and_then(parse_decimal);
         let Some(article_number) = number else {
             invalid_rows.push(InvalidOverviewRow {
                 line_number: index + 1,
@@ -167,11 +167,11 @@ pub fn parse_overview_rows(
                         }
                     }
                 }
-                b"bytes" => match parse_number(value) {
+                b"bytes" => match parse_decimal(value) {
                     Some(bytes) => article.bytes = Some(bytes),
                     None => article.invalid_fields.push((field.clone(), value.to_vec())),
                 },
-                b"lines" => match parse_number(value) {
+                b"lines" => match parse_decimal(value) {
                     Some(lines) => article.lines = Some(lines),
                     None => article.invalid_fields.push((field.clone(), value.to_vec())),
                 },
@@ -218,15 +218,6 @@ fn normalize_message_id(value: &[u8]) -> Vec<u8> {
     } else {
         value.to_vec()
     }
-}
-
-fn parse_number(value: &[u8]) -> Option<u64> {
-    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    value.iter().try_fold(0u64, |number, digit| {
-        number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
-    })
 }
 
 pub(super) fn ensure_overview_status(

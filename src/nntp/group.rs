@@ -1,4 +1,4 @@
-use super::{NntpError, NntpResponse};
+use super::{parse_decimal, NntpError, NntpResponse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupSelection {
@@ -73,9 +73,9 @@ pub(super) fn parse_group_response(
     };
 
     let parsed = (
-        parse_number(count),
-        parse_number(first),
-        parse_number(last),
+        parse_decimal(count),
+        parse_decimal(first),
+        parse_decimal(last),
         std::str::from_utf8(name),
     );
     let (Some(count), Some(first_article), Some(last_article), Ok(name)) = parsed else {
@@ -103,15 +103,6 @@ pub(super) fn parse_group_response(
         first_article,
         last_article,
         count_consistent: reported_range_count == Some(count),
-    })
-}
-
-fn parse_number(value: &[u8]) -> Option<u64> {
-    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    value.iter().try_fold(0u64, |number, digit| {
-        number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
     })
 }
 

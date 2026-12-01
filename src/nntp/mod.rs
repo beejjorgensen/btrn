@@ -55,9 +55,30 @@ impl NntpError {
     }
 }
 
+impl std::fmt::Display for ProtocolError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidCommand => formatter.write_str("invalid NNTP command"),
+            Self::UnexpectedStatus(status) => write!(formatter, "unexpected status {status}"),
+            Self::MalformedResponse => formatter.write_str("malformed server response"),
+            Self::OversizedLine => formatter.write_str("server response line too long"),
+            Self::OversizedResponse => formatter.write_str("server response too large"),
+            Self::MissingTerminator => formatter.write_str("server response ended early"),
+            Self::InvalidMultiline => formatter.write_str("malformed multiline server response"),
+            Self::UnexpectedGreeting => formatter.write_str("unexpected server greeting"),
+            Self::Tls => formatter.write_str("TLS setup or certificate verification failed"),
+            Self::Dns => formatter.write_str("could not resolve the server's address"),
+            Self::Connection => {
+                formatter.write_str("could not connect, or the server closed the connection")
+            }
+            Self::Io => formatter.write_str("connection error or timeout"),
+        }
+    }
+}
+
 impl std::fmt::Display for NntpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{:?}", self.protocol)
+        write!(formatter, "{}", self.protocol)
     }
 }
 
@@ -203,21 +224,10 @@ impl NntpSession {
             .to_socket_addrs()
             .map_err(|_| NntpError::protocol(ProtocolError::Dns))?;
 
-        let mut last_error = None;
-        let mut tcp = None;
-        for address in addresses {
-            match TcpStream::connect_timeout(&address, connect_timeout) {
-                Ok(stream) => {
-                    tcp = Some(stream);
-                    break;
-                }
-                Err(error) => last_error = Some(error),
-            }
-        }
-        let tcp = tcp.ok_or_else(|| {
-            let _ = last_error;
-            NntpError::protocol(ProtocolError::Connection)
-        })?;
+        let tcp = addresses
+            .into_iter()
+            .find_map(|address| TcpStream::connect_timeout(&address, connect_timeout).ok())
+            .ok_or_else(|| NntpError::protocol(ProtocolError::Connection))?;
         tcp.set_read_timeout(Some(io_timeout))
             .map_err(|_| NntpError::protocol(ProtocolError::Io))?;
         tcp.set_write_timeout(Some(io_timeout))
@@ -326,9 +336,7 @@ impl NntpSession {
                 if line.as_slice() == b".\r\n" {
                     break;
                 }
-                if line.last() != Some(&b'\n') {
-                    return Err(NntpError::protocol(ProtocolError::MissingTerminator));
-                }
+                // `read_line` returns only lines ending in LF.
                 line.pop();
                 if line.last() != Some(&b'\r') {
                     self.stream.get_ref().shutdown();
@@ -675,6 +683,17 @@ fn root_store_from(
     Ok(root_store)
 }
 
+/// A non-empty run of ASCII digits as a number, or `None` on any other byte
+/// or overflow.
+pub(super) fn parse_decimal(value: &[u8]) -> Option<u64> {
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    value.iter().try_fold(0u64, |number, digit| {
+        number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+    })
+}
+
 fn parse_status(line: &[u8]) -> Option<u16> {
     if line.len() < 3
         || !line[..3].iter().all(u8::is_ascii_digit)
@@ -729,6 +748,42 @@ mod tests {
     fn parses_status() {
         assert_eq!(parse_status(b"211 5 1 10 example"), Some(211));
         assert_eq!(parse_status(b"not a response"), None);
+    }
+
+    #[test]
+    fn protocol_errors_display_readable_messages() {
+        let errors = [
+            ProtocolError::InvalidCommand,
+            ProtocolError::UnexpectedStatus(500),
+            ProtocolError::MalformedResponse,
+            ProtocolError::OversizedLine,
+            ProtocolError::OversizedResponse,
+            ProtocolError::MissingTerminator,
+            ProtocolError::InvalidMultiline,
+            ProtocolError::UnexpectedGreeting,
+            ProtocolError::Tls,
+            ProtocolError::Dns,
+            ProtocolError::Connection,
+            ProtocolError::Io,
+        ];
+        for error in errors {
+            let text = NntpError::protocol(error.clone()).to_string();
+            assert!(!text.is_empty() && text != format!("{error:?}"), "{text}");
+        }
+        assert_eq!(
+            ProtocolError::UnexpectedStatus(500).to_string(),
+            "unexpected status 500"
+        );
+    }
+
+    #[test]
+    fn decimal_parsing_rejects_non_digits_and_overflow() {
+        assert_eq!(parse_decimal(b"0"), Some(0));
+        assert_eq!(parse_decimal(b"18446744073709551615"), Some(u64::MAX));
+        assert_eq!(parse_decimal(b"18446744073709551616"), None);
+        for bad in [&b""[..], b"-1", b"+1", b" 1", b"1a"] {
+            assert_eq!(parse_decimal(bad), None);
+        }
     }
 
     #[test]

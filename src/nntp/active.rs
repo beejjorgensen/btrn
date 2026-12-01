@@ -1,3 +1,5 @@
+use super::parse_decimal;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostingStatus {
     Allowed,
@@ -48,8 +50,8 @@ pub fn parse_active_groups(lines: &[Vec<u8>]) -> ActiveGroupList {
                     Some(InvalidActiveLineReason::GroupName)
                 } else {
                     match (
-                        parse_article_number(first),
-                        parse_article_number(last),
+                        parse_decimal(first),
+                        parse_decimal(last),
                         std::str::from_utf8(name),
                     ) {
                         (Some(first_article), Some(last_article), Ok(name)) => {
@@ -86,15 +88,6 @@ pub fn parse_active_groups(lines: &[Vec<u8>]) -> ActiveGroupList {
         groups,
         invalid_lines,
     }
-}
-
-fn parse_article_number(value: &[u8]) -> Option<u64> {
-    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    value.iter().try_fold(0u64, |number, digit| {
-        number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
-    })
 }
 
 #[cfg(test)]
