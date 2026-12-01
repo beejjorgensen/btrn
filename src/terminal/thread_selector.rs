@@ -538,10 +538,10 @@ mod tests {
         let threads = unread_threads(&data);
         let pages = thread_pages(&threads, &data, 50);
 
-        // `c` and `q` are commands, leaving 34 letters per page.
+        // `c`, `j`, and `q` are commands, leaving 33 letters per page.
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].entries.len(), 34);
-        assert_eq!(pages[1].entries.len(), 2);
+        assert_eq!(pages[0].entries.len(), 33);
+        assert_eq!(pages[1].entries.len(), 3);
         let letters: Vec<Option<char>> = pages
             .iter()
             .flat_map(|page| {
@@ -552,11 +552,14 @@ mod tests {
             .collect();
         assert_eq!(letters.len(), 36);
         assert!(letters.iter().all(Option::is_some));
-        assert!(!letters.contains(&Some('c')) && !letters.contains(&Some('q')));
+        for command in ['c', 'j', 'q'] {
+            assert!(!letters.contains(&Some(command)), "{command}");
+        }
         assert_eq!(assigned_thread_letter(&pages[0], &threads, 2), Some('d'));
-        assert_eq!(assigned_thread_letter(&pages[0], &threads, 33), Some('9'));
-        assert_eq!(assigned_thread_letter(&pages[1], &threads, 34), Some('a'));
-        assert_eq!(assigned_thread_letter(&pages[1], &threads, 35), Some('b'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 8), Some('k'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 32), Some('9'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 33), Some('a'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 35), Some('d'));
     }
 
     #[test]

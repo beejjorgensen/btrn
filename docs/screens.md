@@ -18,11 +18,12 @@ Selectors can have multiple pages. The footer indicates the current page:
 The selector assigns letters to the visible items on the current page. Letters
 used by commands are skipped. Typing an item's letter toggles its mark.
 
-`c` and `q` are commands, so neither selector ever assigns them, in either
-case, and a page holds at most the 34 remaining letters and digits
+`c`, `j`, and `q` are commands, so neither selector ever assigns them, in
+either case, and a page holds at most the 33 remaining letters and digits
 (`selection_letter` and `SELECTION_LETTER_COUNT` in `src/terminal/selector.rs`).
-The newsgroup selector has no `c` command but skips it too, so both selectors
-letter their rows the same way: `a`, `b`, `d`, and so on.
+The newsgroup selector has no `c` or `J` command but skips those letters too,
+so both selectors letter their rows the same way: `a`, `b`, `d`, ..., `i`,
+`k`, and so on.
 
 ## Newsgroup Selector — Implemented
 
@@ -285,6 +286,9 @@ Keys:
 * Return: if any threads are marked, start reading them immediately in display
   order from any page; if none are marked, do nothing.
 * `c`: [catch up](#catching-up--implemented) on the newsgroup, from any page
+* `J`: junk the marked threads: mark every loaded article in them read and
+  redraw the selector without them, on the same page or the last remaining
+  one (`No threads` when none remain). With no threads marked, do nothing.
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
 
@@ -419,6 +423,10 @@ Keys:
   redraw, and the current article stays selected.
 * `c`: [catch up](#catching-up--implemented) on the newsgroup, at the
   `--MORE--` prompt or the end-of-article prompt
+* `J`: junk the current thread, at the `--MORE--` prompt or the
+  end-of-article prompt: mark every loaded article in it read, then show the
+  next thread in the reading run, or return to the thread selector, without
+  the junked thread, after the last one
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))
 * `f`: post a followup without quoting this article, or start a new thread in
   this group (see [posting.md](./posting.md#followup-without-quoting--implemented))

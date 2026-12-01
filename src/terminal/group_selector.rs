@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(pages[0].end_index, 4);
         assert_eq!(pages[7].entries, [28, 29]);
         assert_eq!(group_row_y(&pages[0], 0), Some(2));
-        assert_eq!(selector::selection_letter(23), Some('z'));
+        assert_eq!(selector::selection_letter(22), Some('z'));
     }
 
     #[test]
@@ -969,33 +969,36 @@ mod tests {
     }
 
     #[test]
-    fn letters_and_digits_select_group_rows_after_c_and_q_are_skipped() {
+    fn letters_and_digits_select_group_rows_after_command_letters_are_skipped() {
         let mut screen = screen(35);
         let pages = group_pages(&screen.groups, 50);
 
-        // 34 letters fit on a page, so the 35th group starts the next page.
+        // 33 letters fit on a page, so the 34th group starts the next page.
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].entries.len(), 34);
-        assert_eq!(pages[1].entries, [34]);
+        assert_eq!(pages[0].entries.len(), 33);
+        assert_eq!(pages[1].entries, [33, 34]);
         let rendered: Vec<Option<char>> = (0..pages[0].entries.len())
             .map(selector::selection_letter)
             .collect();
         assert!(rendered.iter().all(Option::is_some));
-        assert!(!rendered.contains(&Some('c')) && !rendered.contains(&Some('q')));
+        for command in ['c', 'j', 'q'] {
+            assert!(!rendered.contains(&Some(command)), "{command}");
+        }
 
+        assert_eq!(screen.toggle_visible_group('j', &pages[0]), None);
         assert_eq!(
             screen.toggle_visible_group('0', &pages[0]),
-            Some((24, true))
+            Some((23, true))
         );
         assert_eq!(
             screen.toggle_visible_group('9', &pages[0]),
-            Some((33, true))
+            Some((32, true))
         );
         assert_eq!(
-            screen.toggle_visible_group('a', &pages[1]),
+            screen.toggle_visible_group('b', &pages[1]),
             Some((34, true))
         );
-        assert_eq!(screen.groups.rows[24].name, "group.24");
-        assert_eq!(screen.groups.rows[33].name, "group.33");
+        assert_eq!(screen.groups.rows[23].name, "group.23");
+        assert_eq!(screen.groups.rows[32].name, "group.32");
     }
 }

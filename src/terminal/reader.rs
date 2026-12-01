@@ -57,6 +57,9 @@ pub enum ReaderOperation {
     /// `c` on the thread selector or either article prompt: ask whether to
     /// mark everything in the group read.
     CatchUp,
+    /// `J`: mark the current thread read and go to the next thread, or on
+    /// the thread selector mark the marked threads read.
+    Junk,
     /// Ctrl-C: exit the program from any screen.
     Interrupt,
     Ignore,
@@ -72,6 +75,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
     match (screen, key.code) {
         (_, KeyCode::Esc) => ReaderOperation::Quit,
         (_, KeyCode::Char('c')) => ReaderOperation::CatchUp,
+        (_, KeyCode::Char('J')) => ReaderOperation::Junk,
         (ReaderScreen::Threads, KeyCode::Char('q')) => ReaderOperation::FinishGroup,
         (ReaderScreen::Article, KeyCode::Char('q')) => ReaderOperation::Quit,
         (ReaderScreen::Threads, KeyCode::Char('>')) => ReaderOperation::NextPage,
@@ -593,6 +597,41 @@ impl ReaderState {
         }
     }
 
+    /// `J` in the article view: marks the whole current thread read, then
+    /// opens the next thread in the reading run or, after the last one,
+    /// returns to the thread selector without the junked thread.
+    fn junk_current_thread(&mut self, state: &mut SessionState) -> Result<(), ReaderStateError> {
+        let root = self
+            .article_navigation
+            .as_ref()
+            .and_then(ArticleNavigation::root_article_number)
+            .ok_or(ReaderStateError::NoArticleSelected)?;
+        state
+            .mark_threads_read(&self.threads.group_name, [root])
+            .map_err(ReaderStateError::State)?;
+        if !self.advance_to_next_thread(state)? {
+            self.close_article(state);
+        }
+        Ok(())
+    }
+
+    /// `J` on the thread selector: marks the marked threads read and drops
+    /// them, and their marks, from the list. Returns false, changing
+    /// nothing, when none are marked.
+    fn junk_marked_threads(&mut self, state: &mut SessionState) -> Result<bool, ReaderStateError> {
+        if self.marked_threads.is_empty() {
+            return Ok(false);
+        }
+        state
+            .mark_threads_read(
+                &self.threads.group_name,
+                self.marked_threads.iter().copied(),
+            )
+            .map_err(ReaderStateError::State)?;
+        self.refresh_threads(state);
+        Ok(true)
+    }
+
     pub fn close_article(&mut self, state: &SessionState) {
         self.article_navigation = None;
         self.current_article = None;
@@ -600,6 +639,12 @@ impl ReaderState {
         self.article_page = 0;
         self.reading_threads.clear();
         self.reading_thread_index = 0;
+        self.refresh_threads(state);
+    }
+
+    /// Rebuilds the thread list from `state`, dropping threads with no
+    /// unread articles and the marks of threads no longer listed.
+    fn refresh_threads(&mut self, state: &SessionState) {
         if let Ok(mut updated) = ThreadList::from_session(state, &self.threads.group_name) {
             updated.rows.retain(|row| row.unread_count > 0);
             self.threads = updated;
@@ -859,6 +904,18 @@ pub(crate) fn run_interactive_in_session(
                 reader_state.restart_article(header_mode);
                 redraw = true;
             }
+            ReaderOperation::Junk => {
+                redraw = if reader_state.screen() == ReaderScreen::Article {
+                    reader_state
+                        .junk_current_thread(state)
+                        .map_err(ReaderError::State)?;
+                    true
+                } else {
+                    reader_state
+                        .junk_marked_threads(state)
+                        .map_err(ReaderError::State)?
+                };
+            }
             ReaderOperation::CatchUp => {
                 let (width, _) = terminal::size()?;
                 let question = catch_up_question(&reader_state.threads.group_name);
@@ -1072,12 +1129,12 @@ mod tests {
 
     #[test]
     fn thread_pager_keys_are_literal_and_screen_specific() {
-        assert_eq!(selector::selection_letter(15), Some('r'));
-        assert_eq!(selector::selection_letter(23), Some('z'));
-        assert_eq!(selector::selection_letter(24), Some('0'));
+        assert_eq!(selector::selection_letter(14), Some('r'));
+        assert_eq!(selector::selection_letter(22), Some('z'));
+        assert_eq!(selector::selection_letter(23), Some('0'));
         assert_eq!(
-            operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('j'))),
-            ReaderOperation::ToggleThread('j')
+            operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('k'))),
+            ReaderOperation::ToggleThread('k')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('0'))),
@@ -1972,5 +2029,149 @@ mod tests {
             assert_eq!(reader.screen(), before.screen(), "{origin}");
             assert!(data.newsrc.entry("comp.test").is_none(), "{origin}");
         }
+    }
+    fn roots(reader: &ReaderState) -> Vec<u64> {
+        reader
+            .threads
+            .rows
+            .iter()
+            .map(|row| row.root_article_number)
+            .collect()
+    }
+
+    #[test]
+    fn capital_j_junks_on_every_reader_screen_and_j_selects_nothing() {
+        for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
+            assert_eq!(
+                operation_for_key(screen, typed_key('J')),
+                ReaderOperation::Junk
+            );
+            assert_eq!(
+                operation_for_key(screen, typed_key('j')),
+                ReaderOperation::Ignore
+            );
+        }
+        // No thread row is lettered `j`: the eighth and ninth are `i`, `k`.
+        let data = session_with_threads(9);
+        let mut reader = reader_for(&data);
+        let pages = thread_pages(&reader.threads, &data, 20);
+        assert_eq!(reader.toggle_visible_thread('j', &pages[0]), None);
+        assert_eq!(
+            reader.toggle_visible_thread('k', &pages[0]),
+            Some((8, true))
+        );
+    }
+
+    #[test]
+    fn junking_while_reading_marks_the_whole_thread_and_opens_the_next() {
+        let mut data = thread_session();
+        // Already partly read: 11 was read in an earlier session.
+        data.mark_article_read("comp.test", 11).unwrap();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.extend([10, 1]);
+        reader.start_reading(&data).unwrap();
+        assert_eq!(reader.reading_threads, [10, 1]);
+        reader.set_current_article(10, decoded_body("a\nb\nc"));
+        // At the MORE prompt, part way through the first article.
+        assert_eq!(reader.article_page, 0);
+
+        reader.junk_current_thread(&mut data).unwrap();
+        assert!([10, 11, 12].iter().all(|n| data.is_read("comp.test", *n)));
+        assert!(!data.is_read("comp.test", 1));
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.selected_article_number(), Some(1));
+        // The next article is fetched and presented (marking it read) by the
+        // usual redraw path.
+        assert!(reader.cached_article(1).is_none());
+        assert_eq!(data.newsrc.serialize(), "comp.test! 10-12\n");
+    }
+
+    #[test]
+    fn junking_the_last_thread_returns_to_the_selector_without_it() {
+        let mut data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a"));
+        // At the end-of-article prompt.
+        reader.show_last_article_page();
+
+        reader.junk_current_thread(&mut data).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert!(reader.current_article.is_none());
+        assert!(reader.reading_threads.is_empty());
+        assert_eq!(roots(&reader), [1]);
+        assert!(reader.marked_threads.is_empty());
+
+        // Junking every thread from the article view leaves an empty list.
+        reader.start_reading(&data).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(1));
+        reader.junk_current_thread(&mut data).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert!(reader.threads.rows.is_empty());
+    }
+
+    #[test]
+    fn junking_marked_threads_removes_them_and_clamps_the_page() {
+        let mut data = session_with_threads(5);
+        let mut reader = reader_for(&data);
+        let pages = thread_pages(&reader.threads, &data, 6);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(roots(&reader), [5, 4, 3, 2, 1]);
+        // Mark the threads on the last two pages, then junk from the last.
+        reader.next_page(pages.len());
+        reader.toggle_visible_thread('b', &pages[1]).unwrap();
+        reader.next_page(pages.len());
+        reader.toggle_visible_thread('a', &pages[2]).unwrap();
+        assert_eq!(reader.marked_threads, BTreeSet::from([2, 1]));
+        assert_eq!(reader.thread_page, 2);
+
+        assert_eq!(reader.junk_marked_threads(&mut data), Ok(true));
+        assert_eq!(roots(&reader), [5, 4, 3]);
+        assert!(reader.marked_threads.is_empty());
+        assert!(data.is_read("comp.test", 1) && data.is_read("comp.test", 2));
+        assert!(!data.is_read("comp.test", 3));
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        let pages = thread_pages(&reader.threads, &data, 6);
+        reader.normalize_page(pages.len());
+        assert_eq!(reader.thread_page, 1);
+
+        // Junking everything leaves an empty, still-renderable list.
+        for (index, letter) in ['a', 'b'].into_iter().enumerate() {
+            reader.toggle_visible_thread(letter, &pages[0]).unwrap();
+            assert_eq!(reader.marked_threads.len(), index + 1);
+        }
+        reader.toggle_visible_thread('a', &pages[1]).unwrap();
+        assert_eq!(reader.junk_marked_threads(&mut data), Ok(true));
+        assert!(reader.threads.rows.is_empty());
+        let pages = thread_pages(&reader.threads, &data, 6);
+        reader.normalize_page(pages.len());
+        assert_eq!(reader.thread_page, 0);
+        let mut output = Vec::new();
+        render_thread_list(
+            &mut output,
+            &reader.threads,
+            &reader.marked_threads,
+            reader.thread_page,
+            &data,
+            &pages,
+            80,
+            6,
+        )
+        .unwrap();
+        assert!(String::from_utf8(output).unwrap().contains("No threads"));
+        assert_eq!(data.newsrc.serialize(), "comp.test! 1-5\n");
+    }
+
+    #[test]
+    fn junking_with_no_marked_threads_changes_nothing() {
+        let data = session_with_threads(5);
+        let mut reader = reader_for(&data);
+        reader.next_page(3);
+        let before = reader.clone();
+        let mut after = data.clone();
+        assert_eq!(reader.junk_marked_threads(&mut after), Ok(false));
+        assert_eq!(reader, before);
+        assert_eq!(after, data);
     }
 }

@@ -4,11 +4,12 @@ use crossterm::QueueableCommand;
 use std::io::{self, Write};
 
 /// Keys that are commands on a selector screen and are therefore never
-/// given to a row: `c` catches up (thread selector) and `q` quits.
-const COMMAND_LETTERS: [char; 2] = ['c', 'q'];
+/// given to a row: `c` catches up and `j` junks (thread selector), and `q`
+/// quits.
+const COMMAND_LETTERS: [char; 3] = ['c', 'j', 'q'];
 
 /// How many rows one selector page can letter; pages hold at most this many.
-pub(crate) const SELECTION_LETTER_COUNT: usize = 34;
+pub(crate) const SELECTION_LETTER_COUNT: usize = 33;
 
 fn selection_letters() -> impl Iterator<Item = char> {
     "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -104,17 +105,19 @@ mod tests {
         assert_eq!(selection_letter(0), Some('a'));
         assert_eq!(selection_letter(1), Some('b'));
         assert_eq!(selection_letter(2), Some('d'));
-        assert_eq!(selection_letter(15), Some('r'));
-        assert_eq!(selection_letter(23), Some('z'));
-        assert_eq!(selection_letter(24), Some('0'));
-        assert_eq!(selection_letter(33), Some('9'));
-        assert_eq!(selection_letter(34), None);
+        assert_eq!(selection_letter(7), Some('i'));
+        assert_eq!(selection_letter(8), Some('k'));
+        assert_eq!(selection_letter(14), Some('r'));
+        assert_eq!(selection_letter(22), Some('z'));
+        assert_eq!(selection_letter(23), Some('0'));
+        assert_eq!(selection_letter(32), Some('9'));
+        assert_eq!(selection_letter(33), None);
 
         let letters: Vec<char> = (0..SELECTION_LETTER_COUNT)
             .map(|index| selection_letter(index).unwrap())
             .collect();
         assert_eq!(letters.len(), selection_letters().count());
-        assert!(!letters.contains(&'c') && !letters.contains(&'q'));
+        assert!(!letters.contains(&'c') && !letters.contains(&'j') && !letters.contains(&'q'));
         let unique: std::collections::BTreeSet<char> = letters.iter().copied().collect();
         assert_eq!(unique.len(), SELECTION_LETTER_COUNT);
         assert!(letters.iter().all(|letter| is_selection_letter(*letter)));
@@ -122,7 +125,7 @@ mod tests {
 
     #[test]
     fn command_keys_are_not_selection_letters_in_either_case() {
-        for letter in ['c', 'C', 'q', 'Q', ' ', '<', '>', '\\'] {
+        for letter in ['c', 'C', 'j', 'J', 'q', 'Q', ' ', '<', '>', '\\'] {
             assert!(!is_selection_letter(letter), "{letter:?}");
         }
         for letter in ['a', 'B', 'z', '0', '9'] {

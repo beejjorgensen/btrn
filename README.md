@@ -98,7 +98,7 @@ Start with the interactive newsgroup selector:
 cargo run -- news.example.net --interactive
 ```
 
-Mark groups by typing their letters or digits (except reserved `c` and `q`). Only
+Mark groups by typing their letters or digits (except reserved `c`, `j`, and `q`). Only
 subscribed groups with estimated unread articles are listed. `<` and `>` page
 backward and forward; Space advances through pages, starts marked groups, or
 starts all listed groups when pressed on the last page with none marked. Each
@@ -120,7 +120,10 @@ Space advances to the next article and `q` or `Backspace` returns to the thread
 list. `q` quits from the thread list. `c` on the thread list or in an article
 asks `Mark everything in group as read? [yn]`; `y` marks the whole group read
 and moves on to the next selected group (see
-[docs/screens.md](docs/screens.md#catching-up--implemented)).
+[docs/screens.md](docs/screens.md#catching-up--implemented)). `J` junks
+threads: in an article it marks the whole thread read and moves to the next
+thread; on the thread list it marks the `+`-marked threads read and removes
+them.
 
 The group command loads the configured newest-unread overview window, builds
 threads, and prints each thread's unread/total count and subject. To print the

@@ -9,7 +9,7 @@ use crate::nntp::overview::{OverviewArticle, OverviewRows};
 use crate::persistence::newsrc::{
     caught_up_ranges, normalize_ranges, ArticleRange, NewsrcEntry, NewsrcState,
 };
-use crate::thread::{build_threads, ThreadArticle, ThreadTree};
+use crate::thread::{build_threads, ThreadArticle, ThreadRef, ThreadTree};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +119,35 @@ impl SessionState {
         Ok(())
     }
 
+    /// Marks every loaded article in each thread read, naming each thread by
+    /// any of its loaded articles. Partly read threads end fully read, and
+    /// threads already read are unchanged. Every thread is resolved before
+    /// anything is marked, so an article that is not loaded in `group`
+    /// changes nothing. Like [`mark_article_read`](Self::mark_article_read)
+    /// it keeps an existing subscription marker and adds a missing group as
+    /// unsubscribed; with no threads nothing changes.
+    pub fn mark_threads_read(
+        &mut self,
+        group: &str,
+        thread_articles: impl IntoIterator<Item = u64>,
+    ) -> Result<(), StateError> {
+        validate_group_name(group)?;
+        let group_state = self.groups.get(group).ok_or(StateError::GroupNotLoaded)?;
+        let tree = &group_state.threads;
+        let mut articles = Vec::new();
+        for article_number in thread_articles {
+            if tree.thread_first_article(article_number).is_none() {
+                return Err(StateError::ThreadNotLoaded);
+            }
+            let top = tree.top(&ThreadRef::Article(article_number));
+            articles.extend(tree.walk_articles(&top));
+        }
+        for article_number in articles {
+            self.mark_article_read(group, article_number)?;
+        }
+        Ok(())
+    }
+
     /// Marks every article from 1 through `last_article` read in `group`,
     /// replacing its read ranges with [`caught_up_ranges`]. Like
     /// [`mark_article_read`](Self::mark_article_read) it keeps an existing
@@ -217,6 +246,68 @@ mod tests {
             date: None,
             issues: Vec::new(),
         }
+    }
+
+    /// Threads 1 <- 2 <- 3, 5 <- 6, and 9 in comp.test.
+    fn junk_session() -> SessionState {
+        let mut state = SessionState::default();
+        let article = |number, id: &str, references: &[&str]| LoadedArticle {
+            article_number: number,
+            metadata: metadata(id, references),
+        };
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    article(1, "a", &[]),
+                    article(2, "b", &["a"]),
+                    article(3, "c", &["a", "b"]),
+                    article(5, "d", &[]),
+                    article(6, "e", &["d"]),
+                    article(9, "f", &[]),
+                ],
+            )
+            .unwrap();
+        state
+    }
+
+    #[test]
+    fn marking_one_thread_read_marks_all_its_loaded_articles() {
+        let mut state = junk_session();
+        // A reply names its thread as well as the first article does.
+        state.mark_threads_read("comp.test", [3]).unwrap();
+        assert!([1, 2, 3].iter().all(|n| state.is_read("comp.test", *n)));
+        assert!([5, 6, 9].iter().all(|n| !state.is_read("comp.test", *n)));
+        assert_eq!(state.newsrc.serialize(), "comp.test! 1-3\n");
+    }
+
+    #[test]
+    fn marking_several_partly_read_threads_read_keeps_the_marker() {
+        let mut state = junk_session();
+        state.newsrc = NewsrcState::parse("comp.test: 2,6\n").state;
+        state.mark_threads_read("comp.test", [1, 5]).unwrap();
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-3,5-6\n");
+
+        // Again, and with a thread named twice, nothing changes.
+        state.mark_threads_read("comp.test", [5, 6, 1]).unwrap();
+        assert_eq!(state.newsrc.serialize(), "comp.test: 1-3,5-6\n");
+    }
+
+    #[test]
+    fn marking_no_threads_or_an_unknown_thread_changes_nothing() {
+        let mut state = junk_session();
+        state.mark_threads_read("comp.test", []).unwrap();
+        assert!(state.newsrc.entry("comp.test").is_none());
+
+        assert_eq!(
+            state.mark_threads_read("comp.test", [1, 4]),
+            Err(StateError::ThreadNotLoaded)
+        );
+        assert!(state.newsrc.entry("comp.test").is_none());
+        assert_eq!(
+            state.mark_threads_read("comp.other", [1]),
+            Err(StateError::GroupNotLoaded)
+        );
     }
 
     #[test]
