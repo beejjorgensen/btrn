@@ -22,8 +22,10 @@ pub struct Arguments {
 }
 
 impl Arguments {
-    /// Parses the arguments after the program name. The error is the
-    /// message to show above the usage text.
+    /// Parses the arguments after the program name and rejects
+    /// [meaningless combinations](Self::check_combinations), so nothing is
+    /// done before a usage error. The error is the message to show above the
+    /// usage text.
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut arguments = arguments.into_iter();
         let mut parsed = Self::default();
@@ -67,11 +69,12 @@ impl Arguments {
                 _ => return Err(format!("unexpected argument: {argument}")),
             }
         }
+        parsed.check_combinations()?;
         Ok(parsed)
     }
 
     /// Rejects option combinations that have no meaning together.
-    pub fn check_combinations(&self) -> Result<(), &'static str> {
+    fn check_combinations(&self) -> Result<(), &'static str> {
         let group = self.group.is_some();
         let article = self.article.is_some();
         let thread_root = self.thread_root.is_some();
@@ -256,19 +259,21 @@ mod tests {
 
     #[test]
     fn rejects_meaningless_option_combinations() {
-        let check = |arguments: &[&str]| parse(arguments).unwrap().check_combinations();
+        // Parsing itself rejects them, before main connects to anything.
+        let check = |arguments: &[&str]| parse(arguments).map(|_| ());
+        let error = |message: &str| Err(message.to_owned());
         assert_eq!(
             check(&["--article", "1"]),
-            Err("--article requires --group")
+            error("--article requires --group")
         );
         assert_eq!(
             check(&["--group", "g", "--thread-root", "1", "--article", "2"]),
-            Err("--thread-root cannot be used with --article")
+            error("--thread-root cannot be used with --article")
         );
-        assert_eq!(check(&["--flat"]), Err("--flat requires --group"));
+        assert_eq!(check(&["--flat"]), error("--flat requires --group"));
         assert_eq!(
             check(&["--group", "g", "--interactive", "--flat"]),
-            Err("--interactive cannot be combined with --article, --thread-root, or --flat")
+            error("--interactive cannot be combined with --article, --thread-root, or --flat")
         );
         assert_eq!(check(&["--group", "g", "--article", "1"]), Ok(()));
         assert_eq!(check(&["--interactive"]), Ok(()));

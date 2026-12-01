@@ -84,10 +84,6 @@ fn main() {
         capabilities = discover_capabilities(&mut session);
     }
 
-    if let Err(message) = arguments.check_combinations() {
-        usage_error(message);
-    }
-
     if let Some(name) = &arguments.group {
         run_group(&mut session, &config, &posting_settings, &arguments, name);
         return;
