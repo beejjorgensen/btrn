@@ -17,6 +17,7 @@ Follow the [terminal rules](../../instructions/terminal.instructions.md).
 | Thread selector and article view | `ReaderOperation`, `operation_for_key(ReaderScreen, KeyEvent)` in `src/terminal/reader.rs` | the `match` in `run_interactive_in_session` |
 | Newsgroup selector | `GroupSelectorOperation`, `operation_for_key(KeyEvent)` in `src/terminal/group_selector.rs` | that file's screen loop |
 | Posting screens | `src/terminal/posting.rs` | that file |
+| Newsgroup selector `Cmd:` prompt and command output | `CommandPromptOperation` and `ResultsOperation` in `src/terminal/group_command.rs`; new `\` commands in `parse_group_command` (`src/state/group_command.rs`) and `run_command` | the `Mode` arms of the newsgroup selector loop |
 
 Ctrl-C (`crate::terminal::is_interrupt`) and `Esc` are handled before the
 screen-specific arms. Don't rebind them per screen.

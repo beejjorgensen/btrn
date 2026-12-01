@@ -1,6 +1,9 @@
 use crate::nntp::active::ActiveGroupList;
 use crate::persistence::newsrc::NewsrcState;
 use crate::state::group_selector::{GroupSelector, SubscriptionStatus};
+use crate::terminal::group_command::{
+    self, CommandPrompt, CommandResults, PromptStep, ResultsStep,
+};
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -20,6 +23,8 @@ enum GroupSelectorOperation {
     /// Return: start the marked groups from any page; nothing when none are
     /// marked.
     StartMarkedGroups,
+    /// `\`: replace the prompt with the `Cmd:` command prompt.
+    OpenCommandPrompt,
     Ignore,
 }
 
@@ -36,6 +41,7 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
         KeyCode::Char('<') => GroupSelectorOperation::PreviousPage,
         KeyCode::Char(' ') => GroupSelectorOperation::StartSelectedGroups,
         KeyCode::Enter => GroupSelectorOperation::StartMarkedGroups,
+        KeyCode::Char('\\') => GroupSelectorOperation::OpenCommandPrompt,
         KeyCode::Char(letter) if letter.is_ascii_alphanumeric() && letter != 'q' => {
             GroupSelectorOperation::ToggleGroup(letter.to_ascii_lowercase())
         }
@@ -175,6 +181,32 @@ fn group_unread_count(
     total.saturating_sub(read.min(total))
 }
 
+/// The row of the `-- Select a newsgroup --` prompt: one blank row below
+/// the list, or the bottom row when the list fills the screen.
+fn prompt_row(screen: &GroupSelectorScreen, page: &GroupPage, height: u16) -> u16 {
+    let placeholder = usize::from(screen.groups.rows.is_empty() && height > 5);
+    let list_lines = page.entries.len() + placeholder;
+    let row = 3usize
+        .saturating_add(list_lines)
+        .min(usize::from(height.saturating_sub(1)));
+    u16::try_from(row).unwrap_or(u16::MAX)
+}
+
+/// [`prompt_row`] for the page currently shown at `height`.
+fn current_prompt_row(screen: &mut GroupSelectorScreen, height: u16) -> u16 {
+    let pages = group_pages(&screen.groups, height);
+    screen.normalize_page(pages.len());
+    let page = pages.get(screen.page_index).cloned().unwrap_or_default();
+    prompt_row(screen, &page, height)
+}
+
+/// What the newsgroup selector is waiting for.
+enum Mode {
+    Select,
+    Command(CommandPrompt),
+    Results(CommandResults),
+}
+
 fn group_row_y(page: &GroupPage, group_index: usize) -> Option<u16> {
     page.entries
         .iter()
@@ -187,63 +219,163 @@ pub(crate) fn run_interactive_in_session(
     newsrc: &NewsrcState,
     terminal: &mut TerminalSession,
 ) -> io::Result<Option<Vec<String>>> {
-    let mut screen = GroupSelectorScreen::new(GroupSelector::from_active(active, newsrc), newsrc);
+    let all_groups = GroupSelector::from_active(active, newsrc);
+    let mut screen = GroupSelectorScreen::new(all_groups.clone(), newsrc);
+    let mut mode = Mode::Select;
     let mut redraw = true;
     loop {
         if redraw {
             let (width, height) = terminal::size()?;
-            let pages = group_pages(&screen.groups, height);
-            screen.normalize_page(pages.len());
-            render_group_list(&mut terminal.output, &screen, newsrc, &pages, width, height)?;
+            match &mut mode {
+                Mode::Select | Mode::Command(_) => {
+                    let pages = group_pages(&screen.groups, height);
+                    screen.normalize_page(pages.len());
+                    render_group_list(
+                        &mut terminal.output,
+                        &screen,
+                        newsrc,
+                        &pages,
+                        width,
+                        height,
+                    )?;
+                    if let Mode::Command(prompt) = &mode {
+                        let row = current_prompt_row(&mut screen, height);
+                        group_command::render_prompt_line(
+                            &mut terminal.output,
+                            row,
+                            &prompt.input,
+                            width,
+                        )?;
+                    }
+                }
+                Mode::Results(results) => {
+                    results.resize(height);
+                    group_command::render_results_page(&mut terminal.output, results, None, width)?;
+                }
+            }
             redraw = false;
         }
 
-        match event::read()? {
-            Event::Resize(_, _) => redraw = true,
-            Event::Key(key) => match operation_for_key(key) {
-                GroupSelectorOperation::Quit => return Ok(None),
-                GroupSelectorOperation::ToggleGroup(letter) => {
-                    let (_, height) = terminal::size()?;
-                    let pages = group_pages(&screen.groups, height);
-                    screen.normalize_page(pages.len());
-                    let updated = pages.get(screen.page_index).and_then(|page| {
-                        screen
-                            .toggle_visible_group(letter, page)
-                            .map(|(index, marked)| (group_row_y(page, index), marked))
-                    });
-                    if let Some((Some(row), marked)) = updated {
-                        selector::write_mark(&mut terminal.output, 1, row, marked)?;
-                    } else if updated.is_some() {
+        let key = match event::read()? {
+            Event::Resize(_, _) => {
+                redraw = true;
+                continue;
+            }
+            Event::Key(key) => key,
+            _ => continue,
+        };
+        match &mut mode {
+            Mode::Command(prompt) => {
+                match prompt.apply(group_command::prompt_operation_for_key(key)) {
+                    PromptStep::Editing => {
+                        let (width, height) = terminal::size()?;
+                        let row = current_prompt_row(&mut screen, height);
+                        group_command::render_prompt_line(
+                            &mut terminal.output,
+                            row,
+                            &prompt.input,
+                            width,
+                        )?;
+                    }
+                    PromptStep::Run(command) => {
+                        let (width, height) = terminal::size()?;
+                        let row = current_prompt_row(&mut screen, height);
+                        let results = group_command::run_command(
+                            &command,
+                            &prompt.input,
+                            &all_groups,
+                            height,
+                        );
+                        group_command::render_results_page(
+                            &mut terminal.output,
+                            &results,
+                            Some(row),
+                            width,
+                        )?;
+                        mode = Mode::Results(results);
+                    }
+                    PromptStep::Cancel => {
+                        mode = Mode::Select;
                         redraw = true;
                     }
+                    PromptStep::Quit => return Ok(None),
                 }
-                GroupSelectorOperation::NextPage => {
-                    let (_, height) = terminal::size()?;
-                    let old_page = screen.page_index;
-                    screen.next_page(group_pages(&screen.groups, height).len());
-                    redraw = old_page != screen.page_index;
-                }
-                GroupSelectorOperation::PreviousPage => {
-                    let old_page = screen.page_index;
-                    screen.previous_page();
-                    redraw = old_page != screen.page_index;
-                }
-                GroupSelectorOperation::StartSelectedGroups => {
-                    let (_, height) = terminal::size()?;
-                    let action = screen.start_or_advance(group_pages(&screen.groups, height).len());
-                    match action {
-                        SpaceAction::AdvancePage => redraw = true,
-                        SpaceAction::StartGroups(groups) => return Ok(Some(groups)),
+                continue;
+            }
+            Mode::Results(results) => {
+                match results.apply(group_command::results_operation_for_key(key)) {
+                    ResultsStep::ShowNextPage => {
+                        let (width, _) = terminal::size()?;
+                        group_command::render_results_page(
+                            &mut terminal.output,
+                            results,
+                            None,
+                            width,
+                        )?;
                     }
-                }
-                GroupSelectorOperation::StartMarkedGroups => {
-                    if let Some(groups) = screen.start_marked() {
-                        return Ok(Some(groups));
+                    ResultsStep::ShowReturnPrompt => {
+                        let (width, _) = terminal::size()?;
+                        group_command::render_return_prompt(&mut terminal.output, width)?;
                     }
+                    ResultsStep::BackToSelector => {
+                        mode = Mode::Select;
+                        redraw = true;
+                    }
+                    ResultsStep::Quit => return Ok(None),
+                    ResultsStep::Nothing => {}
                 }
-                GroupSelectorOperation::Ignore => {}
-            },
-            _ => {}
+                continue;
+            }
+            Mode::Select => {}
+        }
+        match operation_for_key(key) {
+            GroupSelectorOperation::Quit => return Ok(None),
+            GroupSelectorOperation::ToggleGroup(letter) => {
+                let (_, height) = terminal::size()?;
+                let pages = group_pages(&screen.groups, height);
+                screen.normalize_page(pages.len());
+                let updated = pages.get(screen.page_index).and_then(|page| {
+                    screen
+                        .toggle_visible_group(letter, page)
+                        .map(|(index, marked)| (group_row_y(page, index), marked))
+                });
+                if let Some((Some(row), marked)) = updated {
+                    selector::write_mark(&mut terminal.output, 1, row, marked)?;
+                } else if updated.is_some() {
+                    redraw = true;
+                }
+            }
+            GroupSelectorOperation::NextPage => {
+                let (_, height) = terminal::size()?;
+                let old_page = screen.page_index;
+                screen.next_page(group_pages(&screen.groups, height).len());
+                redraw = old_page != screen.page_index;
+            }
+            GroupSelectorOperation::PreviousPage => {
+                let old_page = screen.page_index;
+                screen.previous_page();
+                redraw = old_page != screen.page_index;
+            }
+            GroupSelectorOperation::StartSelectedGroups => {
+                let (_, height) = terminal::size()?;
+                let action = screen.start_or_advance(group_pages(&screen.groups, height).len());
+                match action {
+                    SpaceAction::AdvancePage => redraw = true,
+                    SpaceAction::StartGroups(groups) => return Ok(Some(groups)),
+                }
+            }
+            GroupSelectorOperation::StartMarkedGroups => {
+                if let Some(groups) = screen.start_marked() {
+                    return Ok(Some(groups));
+                }
+            }
+            GroupSelectorOperation::OpenCommandPrompt => {
+                let (width, height) = terminal::size()?;
+                let row = current_prompt_row(&mut screen, height);
+                group_command::render_prompt_line(&mut terminal.output, row, "", width)?;
+                mode = Mode::Command(CommandPrompt::default());
+            }
+            GroupSelectorOperation::Ignore => {}
         }
     }
 }
@@ -297,10 +429,8 @@ fn render_group_list(
     if height > 1 {
         output.write_all(b"\r\n")?;
     }
-    let mut list_lines = 0usize;
     if screen.groups.rows.is_empty() && height > 5 {
         selector::write_line(output, "No newsgroups", true, width, false)?;
-        list_lines = 1;
     }
     for (visible_index, group_index) in page.entries.iter().enumerate() {
         let Some(row) = screen.groups.rows.get(*group_index) else {
@@ -319,15 +449,11 @@ fn render_group_list(
             width,
             false,
         )?;
-        list_lines += 1;
     }
     if height > 0 {
-        let prompt_row = 3usize
-            .saturating_add(list_lines)
-            .min(usize::from(height.saturating_sub(1)));
         queue!(
             output,
-            crossterm::cursor::MoveTo(0, u16::try_from(prompt_row).unwrap_or(u16::MAX))
+            crossterm::cursor::MoveTo(0, prompt_row(screen, &page, height))
         )?;
         selector::write_line(
             output,
@@ -633,6 +759,74 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["sub.unread"]
         );
+    }
+
+    #[test]
+    fn backslash_opens_the_command_prompt() {
+        assert_eq!(
+            operation_for_key(key(KeyCode::Char('\\'))),
+            GroupSelectorOperation::OpenCommandPrompt
+        );
+    }
+
+    #[test]
+    fn command_prompt_replaces_the_select_prompt_on_its_row() {
+        let newsrc = subscribed_newsrc(2);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        assert_eq!(current_prompt_row(&mut screen, 8), 5);
+        assert_eq!(current_prompt_row(&mut screen, 4), 3);
+
+        let pages = group_pages(&screen.groups, 8);
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        group_command::render_prompt_line(&mut output, 5, "l ru", 80).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        let (selector, prompt) = rendered.split_once("-- Select").unwrap();
+        assert!(selector.ends_with("\u{1b}[6;1H\u{1b}[7m"));
+        assert!(prompt.ends_with("\u{1b}[6;1H\u{1b}[2KCmd: l ru"));
+    }
+
+    #[test]
+    fn cancelling_or_finishing_a_command_redraws_the_select_prompt() {
+        let newsrc = subscribed_newsrc(2);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let row = current_prompt_row(&mut screen, 8);
+        let pages = group_pages(&screen.groups, 8);
+        let mut prompt = CommandPrompt::default();
+        for character in "l 01".chars() {
+            prompt.apply(group_command::prompt_operation_for_key(key(KeyCode::Char(
+                character,
+            ))));
+        }
+        let PromptStep::Run(command) =
+            prompt.apply(group_command::prompt_operation_for_key(key(KeyCode::Enter)))
+        else {
+            panic!("l 01 should run");
+        };
+        let all = GroupSelector::from_groups(
+            &[group("group.00", 1, 2), group("other.01", 1, 2)],
+            &newsrc,
+        );
+        let mut results = group_command::run_command(&command, &prompt.input, &all, 8);
+        let mut output = Vec::new();
+        group_command::render_results_page(&mut output, &results, Some(row), 80).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.starts_with("\u{1b}[6;1H\u{1b}[JCmd: l 01\r\n\r\n"));
+        assert!(rendered.contains("other.01"));
+        assert!(!rendered.contains("group.00"));
+
+        assert_eq!(
+            results.apply(group_command::results_operation_for_key(key(
+                KeyCode::Char(' ')
+            ))),
+            ResultsStep::BackToSelector
+        );
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.starts_with("\u{1b}[2J"));
+        assert!(rendered.contains("\u{1b}[7m-- Select a newsgroup"));
+        assert!(!rendered.contains("Cmd:"));
     }
 
     #[test]

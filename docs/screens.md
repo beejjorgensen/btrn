@@ -85,8 +85,71 @@ Keys:
     start reading them.
 * Return: if any groups are marked, start reading them immediately in display
   order from any page; if none are marked, do nothing.
+* `\`: open the [command prompt](#newsgroup-selector-command-prompt--implemented)
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
+
+## Newsgroup Selector Command Prompt — Implemented
+
+`\` on the newsgroup selector replaces the `-- Select a newsgroup --` prompt,
+on the same row, with a plain-video `Cmd: ` prompt. Printable characters are
+typed after it and Backspace deletes the last one, as at the posting subject
+prompt. Ctrl-C quits from the prompt and from command output.
+
+* Return runs the typed command.
+* `Esc` cancels and redraws the selector with its usual prompt.
+* Return on empty input or an unknown command also redraws the selector with
+  its usual prompt. There is no beep or message, as with other unknown keys.
+
+The first word names the command. Commands are parsed by
+`parse_group_command` in `src/state/group_command.rs` and run by
+`run_command` in `src/terminal/group_command.rs`.
+
+### `l [pattern]`
+
+`l` lists the unsubscribed newsgroups whose names contain `pattern`:
+
+* Matching is a case-insensitive substring match on the group name. There
+  are no globs or regular expressions.
+* With no pattern, or only whitespace, every unsubscribed group is listed.
+* Unsubscribed means every group in the server's group list that is not
+  subscribed: groups marked `!` in the newsrc and groups absent from it.
+  Subscribed (`:`) groups are never listed.
+* Groups are listed in the same name order as `GroupSelector::from_active`.
+
+```
+Cmd: l rust
+
+[[Unsubscribed newsgroups:]]
+alt.comp.lang.rust
+alt.computer.security.web-of-trust
+
+[[Type space to return]]
+```
+
+The first page is drawn in place: the `Cmd:` line stays on the prompt's row,
+followed by a blank line, the inverse `Unsubscribed newsgroups:` title, and
+the results. If the page runs past the bottom of the screen, the terminal
+scrolls. Later pages clear the screen and show only results and their
+prompt.
+
+When more results remain, the page ends with `[[Type space to continue]]`
+directly after the last row, with no blank line. The last page ends with a
+blank line and `[[Type space to return]]`. With no matches, the title is
+followed by that blank line and prompt. Page sizes come from the terminal
+height (`result_pages`): the first page reserves rows for the `Cmd:` line,
+blank line, and title, every page reserves a row for its prompt, and the last
+page one more for the blank line. The last page is never empty when there are
+results. A resize repaginates and keeps the first row shown.
+
+Keys at `[[Type space to continue]]`:
+
+* Space: show the next page
+* `q` or `Esc`: skip the remaining results and show `[[Type space to return]]`
+
+Keys at `[[Type space to return]]`:
+
+* Space: return to the newsgroup selector, fully redrawn
 
 ## Thread Selector — Implemented
 

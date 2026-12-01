@@ -1,4 +1,5 @@
 pub mod article_view;
+mod group_command;
 pub mod group_selector;
 pub(crate) mod posting;
 pub mod reader;
