@@ -94,6 +94,10 @@ spaces. Do not launch either through the shell.
 
 Newsrc parsing must distinguish a missing entry, a subscribed entry, and an unsubscribed entry. Range parsing must handle reversed ranges, duplicate ranges, out-of-order ranges, open-ended data, and malformed input without silently corrupting existing state.
 
+A group listed on more than one line keeps the union of all its lines' read
+ranges, and is subscribed if any of its lines uses `:`. Each repeated line is
+reported as a `NewsrcIssue`, and the next save writes the group once.
+
 Updates should be based on server article numbers, but article numbers from different groups must be stored separately. Writes to disk should use a same-directory temporary file, flush it, and atomically replace the destination. Persist only subscription markers and read ranges; article metadata and bodies must never be serialized. Preserve comments or formatting only if a round-trip-preserving parser is added.
 
 The initial newsrc format is:

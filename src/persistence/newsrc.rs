@@ -83,13 +83,30 @@ impl NewsrcState {
                     }),
                 }
             }
-            state.entries.insert(
-                name.to_owned(),
-                NewsrcEntry {
-                    subscribed: marker == ':',
-                    read_ranges: normalize_ranges(ranges),
-                },
-            );
+            let subscribed = marker == ':';
+            match state.entries.get_mut(name) {
+                // A repeated group keeps everything either line recorded:
+                // the union of the read ranges, and a subscription if
+                // either line has one.
+                Some(entry) => {
+                    issues.push(NewsrcIssue {
+                        line_number: index + 1,
+                        message: "duplicate group; read ranges merged",
+                    });
+                    entry.subscribed |= subscribed;
+                    ranges.append(&mut entry.read_ranges);
+                    entry.read_ranges = normalize_ranges(ranges);
+                }
+                None => {
+                    state.entries.insert(
+                        name.to_owned(),
+                        NewsrcEntry {
+                            subscribed,
+                            read_ranges: normalize_ranges(ranges),
+                        },
+                    );
+                }
+            }
         }
 
         NewsrcParseResult { state, issues }
@@ -612,6 +629,33 @@ mod tests {
             })
         );
         assert_eq!(parsed.issues.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_groups_merge_ranges_and_keep_a_subscription() {
+        let parsed = NewsrcState::parse(
+            "comp.test: 1-500\n\
+             comp.test! 7,600-610\n\
+             misc.test! 3\n\
+             misc.test: 1\n",
+        );
+        assert_eq!(
+            parsed.state.serialize(),
+            "comp.test: 1-500,600-610\nmisc.test: 1,3\n"
+        );
+        assert_eq!(
+            parsed.issues,
+            [
+                NewsrcIssue {
+                    line_number: 2,
+                    message: "duplicate group; read ranges merged",
+                },
+                NewsrcIssue {
+                    line_number: 4,
+                    message: "duplicate group; read ranges merged",
+                },
+            ]
+        );
     }
 
     #[test]
