@@ -167,16 +167,7 @@ pub fn wrap_header(
     start_row: usize,
     row_width: impl Fn(usize) -> usize,
 ) -> Vec<String> {
-    let mut remaining = line
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                '\u{fffd}'
-            } else {
-                character
-            }
-        })
-        .peekable();
+    let mut remaining = line.chars().map(selector::printable_char).peekable();
     let mut rows = Vec::new();
     let mut row = start_row;
     loop {
@@ -295,10 +286,8 @@ pub fn body_lines(body: &str, width: u16) -> Vec<String> {
                 for _ in 0..spaces {
                     push(&mut row, &mut columns, ' ');
                 }
-            } else if character.is_control() {
-                push(&mut row, &mut columns, '\u{fffd}');
             } else {
-                push(&mut row, &mut columns, character);
+                push(&mut row, &mut columns, selector::printable_char(character));
             }
         }
         rows.push(row);

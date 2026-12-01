@@ -138,20 +138,18 @@ fn group_pages(groups: &GroupSelector, height: u16) -> Vec<GroupPage> {
             end_index: groups.rows.len(),
         }];
     }
-    groups
-        .rows
-        .chunks(capacity)
-        .enumerate()
-        .map(|(page_index, _entries)| {
-            let end_index = ((page_index + 1) * capacity).min(groups.rows.len());
+    if groups.rows.is_empty() {
+        return vec![GroupPage::default()];
+    }
+    (0..groups.rows.len())
+        .step_by(capacity)
+        .map(|start| {
+            let end_index = (start + capacity).min(groups.rows.len());
             GroupPage {
-                entries: (page_index * capacity..end_index).collect(),
+                entries: (start..end_index).collect(),
                 end_index,
             }
         })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .chain(groups.rows.is_empty().then_some(GroupPage::default()))
         .collect()
 }
 

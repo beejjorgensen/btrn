@@ -12,6 +12,7 @@ use crate::posting::draft::{compose_followup, compose_new_thread, Quote};
 use crate::posting::outgoing::{build_article, format_date, generate_message_id, OutgoingContext};
 use crate::posting::PostingSettings;
 use crate::terminal::is_interrupt;
+use crate::terminal::selector::printable_char;
 use crate::terminal::session::TerminalSession;
 use crossterm::cursor::{MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -374,17 +375,7 @@ fn render_screen(output: &mut impl Write, lines: &[String], trailing: &str) -> i
     queue!(output, Clear(ClearType::All), MoveTo(0, 0), Show)?;
     let sanitized = lines
         .iter()
-        .map(|line| {
-            line.chars()
-                .map(|character| {
-                    if character.is_control() {
-                        '\u{fffd}'
-                    } else {
-                        character
-                    }
-                })
-                .collect::<String>()
-        })
+        .map(|line| line.chars().map(printable_char).collect::<String>())
         .collect::<Vec<_>>();
     output.write_all(sanitized.join("\r\n").as_bytes())?;
     output.write_all(trailing.as_bytes())?;

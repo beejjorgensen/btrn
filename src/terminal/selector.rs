@@ -73,17 +73,18 @@ pub(crate) fn write_mark(output: &mut impl Write, x: u16, y: u16, marked: bool) 
     output.flush()
 }
 
+/// `character` as it may be written to the terminal: control characters,
+/// which could come from a server and drive the terminal, become U+FFFD.
+pub(crate) fn printable_char(character: char) -> char {
+    if character.is_control() {
+        '\u{fffd}'
+    } else {
+        character
+    }
+}
+
 pub(crate) fn fit_terminal_line(line: &str, width: u16) -> String {
-    let sanitized = line
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                '\u{fffd}'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
+    let sanitized = line.chars().map(printable_char).collect::<String>();
     let width = usize::from(width);
     if sanitized.chars().count() <= width {
         return sanitized;
