@@ -265,6 +265,9 @@ Posting uses the `POST` command:
    (dot-stuffing). End with a line containing only `.`.
 3. `240` means the article was received; `441` means posting failed.
 
+If sending the article fails partway, the connection is closed, since the
+server may hold part of it and no later command could be framed reliably.
+
 The session records whether posting is allowed from the greeting (`200`
 allowed, `201` not allowed), updated by a `200` or `201` reply to
 `MODE READER`. `LIST ACTIVE <group>` reads one group's posting status;

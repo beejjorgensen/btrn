@@ -521,10 +521,16 @@ impl NntpSession {
             }
         }
         let stream = self.stream.get_mut();
-        stream
+        if stream
             .write_all(&wire)
             .and_then(|()| stream.flush())
-            .map_err(|_| PostError::Transport(NntpError::protocol(ProtocolError::Io)))?;
+            .is_err()
+        {
+            // The server may hold part of the article; nothing sent later on
+            // this connection could be framed reliably.
+            stream.shutdown();
+            return Err(PostError::Transport(NntpError::protocol(ProtocolError::Io)));
+        }
         let response = self.read_response(false).map_err(PostError::Transport)?;
         match response.status {
             240 => Ok(()),
@@ -1881,6 +1887,51 @@ mod tests {
             Err(PostError::Transport(_))
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_article_write_closes_the_connection() {
+        use std::sync::mpsc;
+        let (client_done, wait_for_client) = mpsc::channel::<()>();
+        let (address, server) = fake_server(move |mut stream| {
+            stream.write_all(b"200 ready\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, "POST");
+            stream.write_all(b"340 send article\r\n").unwrap();
+            // Stop reading until the client's write has timed out, then
+            // drain and see whether the client closed its side.
+            wait_for_client.recv().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buffer = vec![0; 1 << 16];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) => panic!("connection left open: {error}"),
+                }
+            }
+        });
+        let mut session = NntpSession::connect(
+            "127.0.0.1",
+            address.port(),
+            false,
+            Duration::from_secs(2),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        // Far more than loopback socket buffers hold.
+        let article = vec![vec![b'x'; 990]; 40_000];
+        assert!(matches!(
+            session.post(&article),
+            Err(PostError::Transport(NntpError {
+                protocol: ProtocolError::Io
+            }))
+        ));
+        client_done.send(()).unwrap();
+        server.join().unwrap();
+        drop(session);
     }
 
     #[test]
