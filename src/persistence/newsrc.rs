@@ -160,6 +160,43 @@ impl NewsrcState {
     pub fn entry(&self, group: &str) -> Option<&NewsrcEntry> {
         self.entries.get(group)
     }
+
+    /// Marks `group` (matched exactly) subscribed, keeping its read ranges,
+    /// or adds it with none. Returns whether anything changed; an already
+    /// subscribed group is left alone.
+    pub fn subscribe(&mut self, group: &str) -> bool {
+        match self.entries.get_mut(group) {
+            Some(entry) if entry.subscribed => false,
+            Some(entry) => {
+                entry.subscribed = true;
+                true
+            }
+            None => {
+                self.entries.insert(
+                    group.to_owned(),
+                    NewsrcEntry {
+                        subscribed: true,
+                        read_ranges: Vec::new(),
+                    },
+                );
+                true
+            }
+        }
+    }
+
+    /// [`subscribe`](Self::subscribe), then saves to `path` with
+    /// [`write_atomic`](Self::write_atomic). Nothing is written when the group
+    /// was already subscribed, and `self` changes only after a successful
+    /// write. Returns whether the file was written.
+    pub fn subscribe_and_save(&mut self, group: &str, path: &Path) -> io::Result<bool> {
+        let mut updated = self.clone();
+        if !updated.subscribe(group) {
+            return Ok(false);
+        }
+        updated.write_atomic(path)?;
+        *self = updated;
+        Ok(true)
+    }
 }
 
 pub fn normalize_ranges(mut ranges: Vec<ArticleRange>) -> Vec<ArticleRange> {
@@ -428,6 +465,107 @@ mod tests {
             1,
             "temporary file should be removed after replacement failure"
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn subscribe_adds_missing_groups_and_flips_unsubscribed_ones() {
+        let mut state = NewsrcState::parse("example.news! 1-3,8\nother.news: 5\n").state;
+        assert!(state.subscribe("example.news"));
+        assert!(state.subscribe("new.news"));
+        assert_eq!(
+            state.serialize(),
+            "example.news: 1-3,8\nnew.news: \nother.news: 5\n"
+        );
+    }
+
+    #[test]
+    fn subscribe_leaves_subscribed_groups_unchanged() {
+        let mut state = NewsrcState::parse("example.news: 1-3\n").state;
+        let before = state.clone();
+        assert!(!state.subscribe("example.news"));
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn subscribe_matches_group_names_exactly() {
+        let mut state =
+            NewsrcState::parse("example.news.extra! 1\nExample.News! 2\nexample! 3\n").state;
+        assert!(state.subscribe("example.news"));
+        assert_eq!(
+            state.serialize(),
+            "Example.News! 2\nexample! 3\nexample.news: \nexample.news.extra! 1\n"
+        );
+    }
+
+    #[test]
+    fn subscribe_and_save_creates_a_missing_newsrc() {
+        let directory = temporary_directory();
+        let path = directory.join("nested/newsrc");
+        let mut state = NewsrcState::default();
+
+        assert!(state.subscribe_and_save("example.news", &path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "example.news: \n");
+        assert!(state.entry("example.news").unwrap().subscribed);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn subscribe_and_save_writes_the_flipped_marker_with_ranges() {
+        let directory = temporary_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("newsrc");
+        fs::write(&path, "example.news! 1-3,8\nother.news: 5\n").unwrap();
+        let mut state = NewsrcState::parse(&fs::read_to_string(&path).unwrap()).state;
+
+        assert!(state.subscribe_and_save("example.news", &path).unwrap());
+        let saved = NewsrcState::parse(&fs::read_to_string(&path).unwrap()).state;
+        assert_eq!(saved, state);
+        assert_eq!(
+            saved.entry("example.news"),
+            Some(&NewsrcEntry {
+                subscribed: true,
+                read_ranges: vec![
+                    ArticleRange { first: 1, last: 3 },
+                    ArticleRange { first: 8, last: 8 },
+                ],
+            })
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn subscribe_and_save_does_not_rewrite_for_a_subscribed_group() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = temporary_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("newsrc");
+        let original = "# a comment\nexample.news: 1-3\r\nz.news! 2";
+        fs::write(&path, original).unwrap();
+        let before = fs::metadata(&path).unwrap();
+        let mut state = NewsrcState::parse(original).state;
+
+        assert!(!state.subscribe_and_save("example.news", &path).unwrap());
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_subscribe_save_leaves_memory_unchanged() {
+        let directory = temporary_directory();
+        let destination = directory.join("newsrc");
+        fs::create_dir_all(&destination).unwrap();
+        let mut state = NewsrcState::parse("example.news! 1\n").state;
+        let before = state.clone();
+
+        assert!(state
+            .subscribe_and_save("example.news", &destination)
+            .is_err());
+        assert_eq!(state, before);
         fs::remove_dir_all(directory).unwrap();
     }
 

@@ -151,6 +151,31 @@ Keys at `[[Type space to return]]`:
 
 * Space: return to the newsgroup selector, fully redrawn
 
+### `g group`
+
+`g` followed by a group name subscribes to that group, for example
+`g example.news`. Whitespace around the name is ignored. The name is matched
+exactly, including case. `g` with no name, or with a name that has spaces,
+non-ASCII or control characters, or a newsrc delimiter (`:`, `!`, `,`), is
+treated as an unknown command.
+
+Return replaces the `Cmd:` line, on the same row and in plain video, with:
+
+```
+Newsgroup example.news -- subscribe? [yn]
+```
+
+* `y`: subscribe, then redraw the newsgroup selector on its first page.
+* `n` or `Esc`: change nothing and redraw the selector.
+* Other keys, including `Y` and `N`, are ignored and the question stays.
+
+Subscribing updates the in-memory newsrc and saves it; see
+[subscribing](./persistence.md#subscribing--implemented) for the newsrc
+changes. A name that is not in the server's group list is still subscribed,
+since a new group may not have reached the list yet. The selector lists only
+subscribed groups from the server's list that have unread articles, so such a
+group does not appear until the server lists it with articles.
+
 ## Thread Selector — Implemented
 
 The thread selector is shown for one newsgroup. Each visible thread has a

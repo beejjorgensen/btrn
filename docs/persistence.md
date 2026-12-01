@@ -113,3 +113,19 @@ comp.lang.forth! 1-127386,127391
 alt.folklore.computers: 1-236928,236930-2369322,236930
 rec.arts.sf.written: 1-639923
 ```
+
+### Subscribing — Implemented
+
+`NewsrcState::subscribe` marks a group subscribed, matching its name exactly
+and case-sensitively:
+
+* a group with no entry gets a new `group: ` entry with no read ranges;
+* a `group!` entry becomes `group:`, keeping its read ranges;
+* a `group:` entry is unchanged.
+
+`NewsrcState::subscribe_and_save` applies this to a copy and, if anything
+changed, saves it with `write_atomic`, which creates a missing newsrc and its
+directory. The in-memory state is replaced only after the write succeeds. An
+already subscribed group causes no write at all. Like every save, the write
+regenerates the whole file from `NewsrcState`: entries sorted by name,
+normalized ranges, and no comments or malformed lines.

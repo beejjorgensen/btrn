@@ -2,7 +2,7 @@ use crate::nntp::active::ActiveGroupList;
 use crate::persistence::newsrc::NewsrcState;
 use crate::state::group_selector::{GroupSelector, SubscriptionStatus};
 use crate::terminal::group_command::{
-    self, CommandPrompt, CommandResults, PromptStep, ResultsStep,
+    self, CommandPrompt, CommandResults, CommandView, ConfirmOperation, PromptStep, ResultsStep,
 };
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
@@ -205,6 +205,29 @@ enum Mode {
     Select,
     Command(CommandPrompt),
     Results(CommandResults),
+    /// `Newsgroup <group> -- subscribe? [yn]` on the `Cmd:` line.
+    ConfirmSubscribe(String),
+}
+
+impl Mode {
+    /// The text that replaces the selector prompt in this mode, if any.
+    fn prompt_line(&self) -> Option<String> {
+        match self {
+            Self::Command(prompt) => Some(group_command::prompt_text(&prompt.input)),
+            Self::ConfirmSubscribe(group) => Some(group_command::subscribe_question(group)),
+            Self::Select | Self::Results(_) => None,
+        }
+    }
+}
+
+/// Why the newsgroup selector returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupSelectorExit {
+    Quit,
+    /// Read these groups in order.
+    Read(Vec<String>),
+    /// `y` at `\g group`: subscribe, then show the selector again.
+    Subscribe(String),
 }
 
 fn group_row_y(page: &GroupPage, group_index: usize) -> Option<u16> {
@@ -218,7 +241,7 @@ pub(crate) fn run_interactive_in_session(
     active: &ActiveGroupList,
     newsrc: &NewsrcState,
     terminal: &mut TerminalSession,
-) -> io::Result<Option<Vec<String>>> {
+) -> io::Result<GroupSelectorExit> {
     let all_groups = GroupSelector::from_active(active, newsrc);
     let mut screen = GroupSelectorScreen::new(all_groups.clone(), newsrc);
     let mut mode = Mode::Select;
@@ -227,7 +250,7 @@ pub(crate) fn run_interactive_in_session(
         if redraw {
             let (width, height) = terminal::size()?;
             match &mut mode {
-                Mode::Select | Mode::Command(_) => {
+                Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) => {
                     let pages = group_pages(&screen.groups, height);
                     screen.normalize_page(pages.len());
                     render_group_list(
@@ -238,14 +261,9 @@ pub(crate) fn run_interactive_in_session(
                         width,
                         height,
                     )?;
-                    if let Mode::Command(prompt) = &mode {
+                    if let Some(line) = mode.prompt_line() {
                         let row = current_prompt_row(&mut screen, height);
-                        group_command::render_prompt_line(
-                            &mut terminal.output,
-                            row,
-                            &prompt.input,
-                            width,
-                        )?;
+                        group_command::render_line_at(&mut terminal.output, row, &line, width)?;
                     }
                 }
                 Mode::Results(results) => {
@@ -270,35 +288,47 @@ pub(crate) fn run_interactive_in_session(
                     PromptStep::Editing => {
                         let (width, height) = terminal::size()?;
                         let row = current_prompt_row(&mut screen, height);
-                        group_command::render_prompt_line(
+                        group_command::render_line_at(
                             &mut terminal.output,
                             row,
-                            &prompt.input,
+                            &group_command::prompt_text(&prompt.input),
                             width,
                         )?;
                     }
                     PromptStep::Run(command) => {
                         let (width, height) = terminal::size()?;
                         let row = current_prompt_row(&mut screen, height);
-                        let results = group_command::run_command(
+                        match group_command::run_command(
                             &command,
                             &prompt.input,
                             &all_groups,
                             height,
-                        );
-                        group_command::render_results_page(
-                            &mut terminal.output,
-                            &results,
-                            Some(row),
-                            width,
-                        )?;
-                        mode = Mode::Results(results);
+                        ) {
+                            CommandView::Results(results) => {
+                                group_command::render_results_page(
+                                    &mut terminal.output,
+                                    &results,
+                                    Some(row),
+                                    width,
+                                )?;
+                                mode = Mode::Results(results);
+                            }
+                            CommandView::ConfirmSubscribe(group) => {
+                                group_command::render_line_at(
+                                    &mut terminal.output,
+                                    row,
+                                    &group_command::subscribe_question(&group),
+                                    width,
+                                )?;
+                                mode = Mode::ConfirmSubscribe(group);
+                            }
+                        }
                     }
                     PromptStep::Cancel => {
                         mode = Mode::Select;
                         redraw = true;
                     }
-                    PromptStep::Quit => return Ok(None),
+                    PromptStep::Quit => return Ok(GroupSelectorExit::Quit),
                 }
                 continue;
             }
@@ -321,15 +351,29 @@ pub(crate) fn run_interactive_in_session(
                         mode = Mode::Select;
                         redraw = true;
                     }
-                    ResultsStep::Quit => return Ok(None),
+                    ResultsStep::Quit => return Ok(GroupSelectorExit::Quit),
                     ResultsStep::Nothing => {}
+                }
+                continue;
+            }
+            Mode::ConfirmSubscribe(group) => {
+                match group_command::confirm_operation_for_key(key) {
+                    ConfirmOperation::Yes => {
+                        return Ok(GroupSelectorExit::Subscribe(std::mem::take(group)))
+                    }
+                    ConfirmOperation::No => {
+                        mode = Mode::Select;
+                        redraw = true;
+                    }
+                    ConfirmOperation::Quit => return Ok(GroupSelectorExit::Quit),
+                    ConfirmOperation::Ignore => {}
                 }
                 continue;
             }
             Mode::Select => {}
         }
         match operation_for_key(key) {
-            GroupSelectorOperation::Quit => return Ok(None),
+            GroupSelectorOperation::Quit => return Ok(GroupSelectorExit::Quit),
             GroupSelectorOperation::ToggleGroup(letter) => {
                 let (_, height) = terminal::size()?;
                 let pages = group_pages(&screen.groups, height);
@@ -361,18 +405,23 @@ pub(crate) fn run_interactive_in_session(
                 let action = screen.start_or_advance(group_pages(&screen.groups, height).len());
                 match action {
                     SpaceAction::AdvancePage => redraw = true,
-                    SpaceAction::StartGroups(groups) => return Ok(Some(groups)),
+                    SpaceAction::StartGroups(groups) => return Ok(GroupSelectorExit::Read(groups)),
                 }
             }
             GroupSelectorOperation::StartMarkedGroups => {
                 if let Some(groups) = screen.start_marked() {
-                    return Ok(Some(groups));
+                    return Ok(GroupSelectorExit::Read(groups));
                 }
             }
             GroupSelectorOperation::OpenCommandPrompt => {
                 let (width, height) = terminal::size()?;
                 let row = current_prompt_row(&mut screen, height);
-                group_command::render_prompt_line(&mut terminal.output, row, "", width)?;
+                group_command::render_line_at(
+                    &mut terminal.output,
+                    row,
+                    &group_command::prompt_text(""),
+                    width,
+                )?;
                 mode = Mode::Command(CommandPrompt::default());
             }
             GroupSelectorOperation::Ignore => {}
@@ -779,7 +828,8 @@ mod tests {
         let pages = group_pages(&screen.groups, 8);
         let mut output = Vec::new();
         render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
-        group_command::render_prompt_line(&mut output, 5, "l ru", 80).unwrap();
+        group_command::render_line_at(&mut output, 5, &group_command::prompt_text("l ru"), 80)
+            .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         let (selector, prompt) = rendered.split_once("-- Select").unwrap();
         assert!(selector.ends_with("\u{1b}[6;1H\u{1b}[7m"));
@@ -807,7 +857,11 @@ mod tests {
             &[group("group.00", 1, 2), group("other.01", 1, 2)],
             &newsrc,
         );
-        let mut results = group_command::run_command(&command, &prompt.input, &all, 8);
+        let CommandView::Results(mut results) =
+            group_command::run_command(&command, &prompt.input, &all, 8)
+        else {
+            panic!("l shows results");
+        };
         let mut output = Vec::new();
         group_command::render_results_page(&mut output, &results, Some(row), 80).unwrap();
         let rendered = String::from_utf8(output).unwrap();
@@ -827,6 +881,80 @@ mod tests {
         assert!(rendered.starts_with("\u{1b}[2J"));
         assert!(rendered.contains("\u{1b}[7m-- Select a newsgroup"));
         assert!(!rendered.contains("Cmd:"));
+    }
+
+    #[test]
+    fn g_command_asks_to_subscribe_on_the_cmd_line() {
+        let newsrc = subscribed_newsrc(2);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let row = current_prompt_row(&mut screen, 8);
+        let mut prompt = CommandPrompt::default();
+        for character in "g example.news".chars() {
+            prompt.apply(group_command::prompt_operation_for_key(key(KeyCode::Char(
+                character,
+            ))));
+        }
+        let PromptStep::Run(command) =
+            prompt.apply(group_command::prompt_operation_for_key(key(KeyCode::Enter)))
+        else {
+            panic!("g example.news should run");
+        };
+        let CommandView::ConfirmSubscribe(group) =
+            group_command::run_command(&command, &prompt.input, &screen.groups, 8)
+        else {
+            panic!("g asks for confirmation");
+        };
+        let mode = Mode::ConfirmSubscribe(group);
+        assert_eq!(
+            mode.prompt_line().as_deref(),
+            Some("Newsgroup example.news -- subscribe? [yn]")
+        );
+
+        let pages = group_pages(&screen.groups, 8);
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        group_command::render_line_at(&mut output, row, &mode.prompt_line().unwrap(), 80).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.ends_with("\u{1b}[6;1H\u{1b}[2KNewsgroup example.news -- subscribe? [yn]"));
+        assert_eq!(Mode::Select.prompt_line(), None);
+    }
+
+    #[test]
+    fn subscribed_group_appears_in_the_selector_after_saving() {
+        let active = ActiveGroupList {
+            groups: vec![group("example.news", 1, 10), group("sub.news", 1, 10)],
+            invalid_lines: Vec::new(),
+        };
+        let mut newsrc = NewsrcState::parse("example.news! 1-3\nsub.news: \n").state;
+        let names = |newsrc: &NewsrcState| {
+            GroupSelectorScreen::new(GroupSelector::from_active(&active, newsrc), newsrc)
+                .groups
+                .rows
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&newsrc), ["sub.news"]);
+
+        let directory = std::env::temp_dir().join(format!(
+            "btrn-selector-subscribe-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = directory.join("newsrc");
+        assert!(newsrc.subscribe_and_save("example.news", &path).unwrap());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(saved, "example.news: 1-3\nsub.news: \n");
+        assert_eq!(names(&newsrc), ["example.news", "sub.news"]);
+        let screen =
+            GroupSelectorScreen::new(GroupSelector::from_active(&active, &newsrc), &newsrc);
+        assert_eq!(group_unread_count(1, 10, &newsrc, "example.news"), 7);
+        assert_eq!(
+            screen.groups.rows[0].subscription,
+            SubscriptionStatus::Subscribed
+        );
     }
 
     #[test]

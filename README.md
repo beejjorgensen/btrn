@@ -108,7 +108,9 @@ multi-group run, `q` advances to the next selected group, then returns to the
 newsgroup selector when the batch is finished; `Esc` quits the application.
 `q` on the newsgroup selector also quits.
 `\` opens a `Cmd:` prompt on the newsgroup selector; `l [pattern]` there lists
-unsubscribed groups whose names contain the pattern, ignoring case (see
+unsubscribed groups whose names contain the pattern, ignoring case, and
+`g group` asks `Newsgroup group -- subscribe? [yn]` and, on `y`, subscribes to
+it in the newsrc (see
 [docs/screens.md](docs/screens.md#newsgroup-selector-command-prompt--implemented)).
 
 Type a thread's letter to mark it. `<` and `>` page backward and forward;

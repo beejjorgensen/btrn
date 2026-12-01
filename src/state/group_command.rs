@@ -8,6 +8,8 @@ use crate::state::group_selector::{GroupSelector, SubscriptionStatus};
 pub enum GroupCommand {
     /// `l [pattern]`: list unsubscribed groups whose names contain `pattern`.
     ListUnsubscribed { pattern: String },
+    /// `g group`: subscribe to `group`, after confirmation.
+    Subscribe { group: String },
 }
 
 /// The result of parsing a `Cmd:` line.
@@ -28,8 +30,27 @@ pub fn parse_group_command(input: &str) -> ParsedCommand {
         "l" => ParsedCommand::Command(GroupCommand::ListUnsubscribed {
             pattern: rest.trim().to_owned(),
         }),
+        "g" => {
+            let group = rest.trim();
+            if is_subscribable_name(group) {
+                ParsedCommand::Command(GroupCommand::Subscribe {
+                    group: group.to_owned(),
+                })
+            } else {
+                ParsedCommand::Unknown
+            }
+        }
         _ => ParsedCommand::Unknown,
     }
+}
+
+/// Whether `name` can be written as a newsrc group name: non-empty, printable
+/// ASCII without spaces, and without the newsrc's `:`, `!`, and `,`.
+fn is_subscribable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b':' | b'!' | b','))
 }
 
 /// Names of groups that are not subscribed (`!` in the newsrc, or absent from
@@ -103,6 +124,44 @@ mod tests {
         assert_eq!(parse_group_command("lrust"), ParsedCommand::Unknown);
         assert_eq!(parse_group_command("list rust"), ParsedCommand::Unknown);
         assert_eq!(parse_group_command("L rust"), ParsedCommand::Unknown);
+    }
+
+    fn subscribe(group: &str) -> ParsedCommand {
+        ParsedCommand::Command(GroupCommand::Subscribe {
+            group: group.to_owned(),
+        })
+    }
+
+    #[test]
+    fn parses_subscribe_with_surrounding_whitespace() {
+        assert_eq!(
+            parse_group_command("g example.news"),
+            subscribe("example.news")
+        );
+        assert_eq!(
+            parse_group_command("g   example.news  "),
+            subscribe("example.news")
+        );
+        assert_eq!(
+            parse_group_command("  g\texample.news"),
+            subscribe("example.news")
+        );
+        assert_eq!(
+            parse_group_command("g Example.News"),
+            subscribe("Example.News")
+        );
+    }
+
+    #[test]
+    fn subscribe_without_a_valid_name_is_unknown() {
+        assert_eq!(parse_group_command("g"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g   "), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("gexample.news"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g a b"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g bad:name"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g bad!name"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g bad,name"), ParsedCommand::Unknown);
+        assert_eq!(parse_group_command("g café.news"), ParsedCommand::Unknown);
     }
 
     #[test]

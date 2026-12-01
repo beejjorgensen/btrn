@@ -58,6 +58,44 @@ pub(crate) fn prompt_operation_for_key(key: KeyEvent) -> CommandPromptOperation 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmOperation {
+    /// `y`: go ahead.
+    Yes,
+    /// `n` or `Esc`: change nothing.
+    No,
+    /// Ctrl-C: exit the program.
+    Quit,
+    Ignore,
+}
+
+/// Keys at a `[yn]` question; like the posting `[ynq]` prompt, letters are
+/// case-sensitive and every other key is ignored.
+pub(crate) fn confirm_operation_for_key(key: KeyEvent) -> ConfirmOperation {
+    if key.kind != KeyEventKind::Press {
+        return ConfirmOperation::Ignore;
+    }
+    if crate::terminal::is_interrupt(&key) {
+        return ConfirmOperation::Quit;
+    }
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return ConfirmOperation::Ignore;
+    }
+    match key.code {
+        KeyCode::Char('y') => ConfirmOperation::Yes,
+        KeyCode::Char('n') | KeyCode::Esc => ConfirmOperation::No,
+        _ => ConfirmOperation::Ignore,
+    }
+}
+
+/// The question that replaces the `Cmd:` line after `g group`.
+pub(crate) fn subscribe_question(group: &str) -> String {
+    format!("Newsgroup {group} -- subscribe? [yn]")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResultsOperation {
     /// Space: next page, or back to the selector at `[Type space to return]`.
     Advance,
@@ -225,15 +263,24 @@ impl CommandResults {
     }
 }
 
+/// What the screen shows after a command is entered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandView {
+    /// Paged output.
+    Results(CommandResults),
+    /// The `subscribe? [yn]` question for this group, on the `Cmd:` line.
+    ConfirmSubscribe(String),
+}
+
 /// Runs a parsed command. `echo` is the line as typed, shown after `Cmd:`.
 pub(crate) fn run_command(
     command: &GroupCommand,
     echo: &str,
     groups: &GroupSelector,
     height: u16,
-) -> CommandResults {
+) -> CommandView {
     match command {
-        GroupCommand::ListUnsubscribed { pattern } => CommandResults::new(
+        GroupCommand::ListUnsubscribed { pattern } => CommandView::Results(CommandResults::new(
             echo,
             "Unsubscribed newsgroups:",
             unsubscribed_matching(groups, pattern)
@@ -241,19 +288,26 @@ pub(crate) fn run_command(
                 .map(str::to_owned)
                 .collect(),
             height,
-        ),
+        )),
+        GroupCommand::Subscribe { group } => CommandView::ConfirmSubscribe(group.clone()),
     }
 }
 
-/// Draws `Cmd: input` on `row`, leaving the cursor after the input.
-pub(crate) fn render_prompt_line(
+/// The `Cmd:` line for the text typed so far.
+pub(crate) fn prompt_text(input: &str) -> String {
+    format!("{PROMPT}{input}")
+}
+
+/// Replaces `row` with plain `text`, leaving the cursor after it. Used for
+/// the `Cmd:` prompt and the questions that replace it.
+pub(crate) fn render_line_at(
     output: &mut impl Write,
     row: u16,
-    input: &str,
+    text: &str,
     width: u16,
 ) -> io::Result<()> {
     queue!(output, MoveTo(0, row), Clear(ClearType::CurrentLine))?;
-    selector::write_line(output, &format!("{PROMPT}{input}"), false, width, false)?;
+    selector::write_line(output, text, false, width, false)?;
     output.flush()
 }
 
@@ -564,22 +618,84 @@ mod tests {
             }),
             &NewsrcState::default(),
         );
-        let results = run_command(
+        let CommandView::Results(results) = run_command(
             &GroupCommand::ListUnsubscribed {
                 pattern: "Rust".to_owned(),
             },
             "l Rust",
             &groups,
             24,
-        );
+        ) else {
+            panic!("l shows results");
+        };
         assert_eq!(results.lines, ["alt.comp.lang.rust"]);
         assert_eq!(results.echo, "l Rust");
     }
 
     #[test]
+    fn subscribe_command_asks_for_confirmation() {
+        let mut prompt = CommandPrompt::default();
+        type_keys(&mut prompt, "g   example.news ");
+        let PromptStep::Run(command) = prompt.apply(CommandPromptOperation::Submit) else {
+            panic!("g example.news should run");
+        };
+        assert_eq!(
+            run_command(&command, &prompt.input, &GroupSelector::default(), 24),
+            CommandView::ConfirmSubscribe("example.news".to_owned())
+        );
+
+        let mut prompt = CommandPrompt::default();
+        type_keys(&mut prompt, "g");
+        assert_eq!(
+            prompt.apply(CommandPromptOperation::Submit),
+            PromptStep::Cancel
+        );
+    }
+
+    #[test]
+    fn confirm_keys_are_y_n_and_escape_only() {
+        let confirm = |code| confirm_operation_for_key(key(code));
+        assert_eq!(confirm(KeyCode::Char('y')), ConfirmOperation::Yes);
+        assert_eq!(confirm(KeyCode::Char('n')), ConfirmOperation::No);
+        assert_eq!(confirm(KeyCode::Esc), ConfirmOperation::No);
+        for code in [
+            KeyCode::Char('x'),
+            KeyCode::Char('Y'),
+            KeyCode::Char('N'),
+            KeyCode::Char('q'),
+            KeyCode::Char(' '),
+            KeyCode::Enter,
+            KeyCode::Backspace,
+        ] {
+            assert_eq!(confirm(code), ConfirmOperation::Ignore, "{code:?}");
+        }
+        assert_eq!(
+            confirm_operation_for_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            ConfirmOperation::Quit
+        );
+        let mut release = key(KeyCode::Char('y'));
+        release.kind = KeyEventKind::Release;
+        assert_eq!(confirm_operation_for_key(release), ConfirmOperation::Ignore);
+    }
+
+    #[test]
+    fn subscribe_question_replaces_the_cmd_line_exactly() {
+        assert_eq!(
+            subscribe_question("example.news"),
+            "Newsgroup example.news -- subscribe? [yn]"
+        );
+        let mut output = Vec::new();
+        render_line_at(&mut output, 5, &subscribe_question("example.news"), 80).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "\u{1b}[6;1H\u{1b}[2KNewsgroup example.news -- subscribe? [yn]"
+        );
+    }
+
+    #[test]
     fn prompt_line_replaces_the_selector_prompt_row() {
         let mut output = Vec::new();
-        render_prompt_line(&mut output, 5, "l ru", 80).unwrap();
+        render_line_at(&mut output, 5, &prompt_text("l ru"), 80).unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert_eq!(rendered, "\u{1b}[6;1H\u{1b}[2KCmd: l ru");
     }

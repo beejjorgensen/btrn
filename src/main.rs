@@ -20,6 +20,7 @@ use state::SessionState;
 use std::fmt::Display;
 use std::fs;
 use std::io;
+use terminal::group_selector::GroupSelectorExit;
 use terminal::session::TerminalSession;
 
 fn main() {
@@ -253,8 +254,17 @@ fn run_group_selector(
             &state.newsrc,
             &mut terminal_session,
         ) {
-            Ok(Some(selected_groups)) => selected_groups,
-            Ok(None) => return,
+            Ok(GroupSelectorExit::Read(selected_groups)) => selected_groups,
+            Ok(GroupSelectorExit::Subscribe(name)) => {
+                if let Err(error) = state.newsrc.subscribe_and_save(&name, &config.newsrc_path) {
+                    fail_in_terminal(
+                        terminal_session,
+                        format_args!("could not write {}: {error}", config.newsrc_path.display()),
+                    );
+                }
+                continue;
+            }
+            Ok(GroupSelectorExit::Quit) => return,
             Err(error) => fail_in_terminal(
                 terminal_session,
                 format_args!("newsgroup selector failed: {error}"),
