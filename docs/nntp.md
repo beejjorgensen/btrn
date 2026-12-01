@@ -173,7 +173,10 @@ For each overview row:
 * article number must be a decimal integer;
 * missing or malformed optional fields should not discard the article number;
 * `Message-ID` should be normalized by removing only surrounding `<` and `>` characters;
-* `References` should be split into ordered, normalized message IDs;
+* `References` should be split into ordered, normalized message IDs, on
+  whitespace and between adjacent IDs written as `<a@x><b@x>`
+  (`message_id_tokens` in `src/model/article.rs`, shared with article
+  headers);
 * malformed `References` entries may be preserved for diagnostics but should not create parent relationships;
 * rows outside the requested range should be ignored;
 * duplicate article numbers should resolve to the last complete row;

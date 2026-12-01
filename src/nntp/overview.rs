@@ -1,4 +1,5 @@
 use super::{NntpError, NntpResponse};
+use crate::model::article::{message_id_tokens, MessageId};
 use crate::persistence::newsrc::ArticleRange;
 use std::collections::BTreeMap;
 
@@ -159,14 +160,10 @@ pub fn parse_overview_rows(
                 b"date" => article.date = Some(value.to_vec()),
                 b"message-id" => article.message_id = Some(normalize_message_id(value)),
                 b"references" => {
-                    for reference in value.split(|byte| byte.is_ascii_whitespace()) {
-                        if reference.is_empty() {
-                            continue;
-                        }
-                        if valid_message_id(reference) {
-                            article.references.push(normalize_message_id(reference));
-                        } else {
-                            article.invalid_references.push(reference.to_vec());
+                    for reference in message_id_tokens(value) {
+                        match MessageId::parse(reference) {
+                            Some(id) => article.references.push(id.as_bytes().to_vec()),
+                            None => article.invalid_references.push(reference.to_vec()),
                         }
                     }
                 }
@@ -223,15 +220,6 @@ fn normalize_message_id(value: &[u8]) -> Vec<u8> {
     }
 }
 
-fn valid_message_id(value: &[u8]) -> bool {
-    value.len() > 2
-        && value.starts_with(b"<")
-        && value.ends_with(b">")
-        && !value[1..value.len() - 1]
-            .iter()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-}
-
 fn parse_number(value: &[u8]) -> Option<u64> {
     if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
         return None;
@@ -284,6 +272,22 @@ mod tests {
         assert_eq!(rows.articles[0].unknown_fields[0].1, b"custom");
         assert_eq!(rows.articles[0].bytes, Some(42));
         assert_eq!(rows.articles[0].lines, Some(5));
+    }
+
+    #[test]
+    fn splits_adjacent_references_and_keeps_unusable_ones_as_invalid() {
+        let rows = parse_overview_rows(
+            &[b"7\tS\tF\tD\t<id@h>\t<a@h><b@h> <c<d@h>\t1\t1".to_vec()],
+            &OverviewFormat::standard(),
+            ArticleRange { first: 1, last: 10 },
+        );
+        assert_eq!(
+            rows.articles[0].references,
+            [b"a@h".to_vec(), b"b@h".to_vec()]
+        );
+        // Brackets inside an ID can never be used as a relationship, so it is
+        // reported rather than kept.
+        assert_eq!(rows.articles[0].invalid_references, [b"<c<d@h>".to_vec()]);
     }
 
     #[test]

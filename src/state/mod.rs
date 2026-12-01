@@ -514,6 +514,24 @@ mod tests {
     }
 
     #[test]
+    fn overview_references_without_spaces_still_link_the_parent() {
+        use crate::nntp::overview::{parse_overview_rows, OverviewFormat};
+        let rows = parse_overview_rows(
+            &[
+                b"1\tRoot\ta@b\tdate\t<r@x>\t\t10\t1".to_vec(),
+                b"2\tRe: Root\ta@b\tdate\t<c@x>\t<z@x><r@x>\t10\t1".to_vec(),
+            ],
+            &OverviewFormat::standard(),
+            ArticleRange { first: 1, last: 2 },
+        );
+        let mut state = SessionState::default();
+        state.load_overview("comp.test", rows).unwrap();
+        let group = &state.groups["comp.test"];
+        assert_eq!(group.threads.nodes[&2].parent, Some(1));
+        assert!(group.articles[&2].issues.is_empty());
+    }
+
+    #[test]
     fn loading_overview_creates_typed_metadata_and_threads() {
         let mut state = SessionState::default();
         state

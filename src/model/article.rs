@@ -221,14 +221,35 @@ fn parse_single_message_id(
     None
 }
 
+/// The candidate message IDs in a list such as `References`: tokens
+/// separated by whitespace, with `><` also splitting adjacent IDs, since
+/// RFC 5322 does not require whitespace between them. Tokens are not
+/// validated.
+pub fn message_id_tokens(value: &[u8]) -> Vec<&[u8]> {
+    let mut tokens = Vec::new();
+    for token in value
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|token| !token.is_empty())
+    {
+        let mut start = 0;
+        for index in 1..token.len() {
+            if token[index - 1] == b'>' && token[index] == b'<' {
+                tokens.push(&token[start..index]);
+                start = index;
+            }
+        }
+        tokens.push(&token[start..]);
+    }
+    tokens
+}
+
 fn parse_message_id_list(
     field: &'static str,
     value: &[u8],
     issues: &mut Vec<ArticleMetadataIssue>,
 ) -> Vec<MessageId> {
-    value
-        .split(|byte| byte.is_ascii_whitespace())
-        .filter(|token| !token.is_empty())
+    message_id_tokens(value)
+        .into_iter()
         .filter_map(|token| match MessageId::parse(token) {
             Some(message_id) => Some(message_id),
             None => {
@@ -424,6 +445,33 @@ mod tests {
         assert_eq!(metadata.from, Some(b"\xff".to_vec()));
         assert_eq!(metadata.subject, Some(b"subject".to_vec()));
         assert_eq!(metadata.date, Some(b"today".to_vec()));
+        assert!(metadata.issues.is_empty());
+    }
+
+    #[test]
+    fn splits_adjacent_message_ids_without_whitespace() {
+        assert_eq!(
+            message_id_tokens(b" <a@x><b@x>\t<c@x> junk<d@x> <e@x>f "),
+            [
+                b"<a@x>".as_slice(),
+                b"<b@x>",
+                b"<c@x>",
+                b"junk<d@x>",
+                b"<e@x>f",
+            ]
+        );
+        assert!(message_id_tokens(b"  ").is_empty());
+
+        let parsed = RawArticle::parse(&[b"References: <a@x><b@x> <c@x>".to_vec(), Vec::new()]);
+        let metadata = parsed.article.metadata();
+        assert_eq!(
+            metadata.references,
+            [
+                MessageId(b"a@x".to_vec()),
+                MessageId(b"b@x".to_vec()),
+                MessageId(b"c@x".to_vec()),
+            ]
+        );
         assert!(metadata.issues.is_empty());
     }
 
