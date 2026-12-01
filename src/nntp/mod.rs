@@ -1351,11 +1351,13 @@ mod tests {
         session.discover_capabilities().unwrap();
         let group = session.select_group("comp.test").unwrap();
         let newsrc = crate::persistence::newsrc::NewsrcState::parse("comp.test: 1-4,7-8");
-        let ranges = crate::persistence::newsrc::plan_unread_chunks(
+        // Unread articles only: no read context.
+        let ranges = crate::persistence::newsrc::plan_overview_chunks(
             group.first_article,
             group.last_article,
             &newsrc.state.entry("comp.test").unwrap().read_ranges,
             4,
+            0,
             2,
         );
         assert_eq!(

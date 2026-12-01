@@ -250,45 +250,6 @@ pub fn caught_up_ranges(read_ranges: &[ArticleRange], last_article: u64) -> Vec<
     }]
 }
 
-/// Overview chunks covering the `unread_limit` highest-numbered unread
-/// articles in the active range `first_article..=last_article`.
-#[cfg(test)]
-pub fn plan_unread_chunks(
-    first_article: u64,
-    last_article: u64,
-    read_ranges: &[ArticleRange],
-    unread_limit: usize,
-    chunk_size: usize,
-) -> Vec<ArticleRange> {
-    if chunk_size == 0 {
-        return Vec::new();
-    }
-    chunk_ranges(
-        unread_spans(first_article, last_article, read_ranges, unread_limit),
-        chunk_size,
-    )
-}
-
-/// Overview chunks covering the `context_limit` highest-numbered read
-/// articles in the active range. Their metadata gives already-read parents
-/// and siblings to the thread tree without changing any read state.
-#[cfg(test)]
-pub fn plan_read_context_chunks(
-    first_article: u64,
-    last_article: u64,
-    read_ranges: &[ArticleRange],
-    context_limit: usize,
-    chunk_size: usize,
-) -> Vec<ArticleRange> {
-    if chunk_size == 0 {
-        return Vec::new();
-    }
-    chunk_ranges(
-        read_context_spans(first_article, last_article, read_ranges, context_limit),
-        chunk_size,
-    )
-}
-
 /// Overview chunks covering both the newest unread articles and the newest
 /// read-context articles. Touching spans are joined before chunking, so
 /// interleaved read and unread articles need as few requests as one
@@ -455,6 +416,42 @@ fn parse_number(value: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// [`plan_overview_chunks`] for unread articles only.
+    fn plan_unread_chunks(
+        first_article: u64,
+        last_article: u64,
+        read_ranges: &[ArticleRange],
+        unread_limit: usize,
+        chunk_size: usize,
+    ) -> Vec<ArticleRange> {
+        plan_overview_chunks(
+            first_article,
+            last_article,
+            read_ranges,
+            unread_limit,
+            0,
+            chunk_size,
+        )
+    }
+
+    /// [`plan_overview_chunks`] for read-context articles only.
+    fn plan_read_context_chunks(
+        first_article: u64,
+        last_article: u64,
+        read_ranges: &[ArticleRange],
+        context_limit: usize,
+        chunk_size: usize,
+    ) -> Vec<ArticleRange> {
+        plan_overview_chunks(
+            first_article,
+            last_article,
+            read_ranges,
+            0,
+            context_limit,
+            chunk_size,
+        )
+    }
 
     fn temporary_directory() -> std::path::PathBuf {
         let nonce = SystemTime::now()
