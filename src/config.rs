@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -158,11 +158,13 @@ struct ConfigFile {
     password: Option<String>,
     password_command: Option<CommandValue>,
     editor: Option<CommandValue>,
-    connect_timeout: Option<u64>,
-    read_timeout: Option<u64>,
+    // A zero timeout cannot be set on a socket, and a zero chunk size would
+    // request nothing, so both must be positive.
+    connect_timeout: Option<NonZeroU64>,
+    read_timeout: Option<NonZeroU64>,
     initial_overview_limit: Option<usize>,
     context_overview_limit: Option<usize>,
-    overview_chunk_size: Option<usize>,
+    overview_chunk_size: Option<NonZeroUsize>,
     display_name: Option<String>,
     display_email: Option<String>,
     organization: Option<String>,
@@ -299,10 +301,10 @@ impl Config {
             self.organization = Some(organization);
         }
         if let Some(seconds) = file.connect_timeout {
-            self.connect_timeout = Duration::from_secs(seconds);
+            self.connect_timeout = Duration::from_secs(seconds.get());
         }
         if let Some(seconds) = file.read_timeout {
-            self.read_timeout = Duration::from_secs(seconds);
+            self.read_timeout = Duration::from_secs(seconds.get());
         }
         if let Some(limit) = file.initial_overview_limit {
             self.initial_overview_limit = limit;
@@ -311,7 +313,7 @@ impl Config {
             self.context_overview_limit = limit;
         }
         if let Some(size) = file.overview_chunk_size {
-            self.overview_chunk_size = size;
+            self.overview_chunk_size = size.get();
         }
         Ok(())
     }
@@ -485,6 +487,9 @@ mod tests {
             "port = 0",
             "port = 70000",
             "connect_timeout = -1",
+            "connect_timeout = 0",
+            "read_timeout = 0",
+            "overview_chunk_size = 0",
             "use_tls = 1",
         ] {
             assert!(
@@ -492,6 +497,19 @@ mod tests {
                 "{input}"
             );
         }
+        // Zero still disables read context.
+        assert_eq!(
+            apply("context_overview_limit = 0")
+                .unwrap()
+                .context_overview_limit,
+            0
+        );
+        assert!(matches!(
+            apply("server = \"a\"\nread_timeout = 0\n"),
+            Err(ConfigError::InvalidValue {
+                line_number: Some(2)
+            })
+        ));
         assert!(matches!(
             apply("server = \"a\"\nserver = \"b\"\n"),
             Err(ConfigError::InvalidLine {

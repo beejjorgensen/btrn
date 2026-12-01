@@ -42,8 +42,9 @@ error or a usable password.
 The initial configuration file is `~/.config/btrn/config.toml` and
 accepts the variables listed above. The file is parsed as standard TOML
 with the `toml` crate, so any TOML string form, comments, and multi-line
-arrays are accepted; `port` must be 1-65535, and timeouts and overview
-sizes are non-negative integers. Only these top-level keys are accepted:
+arrays are accepted; `port` must be 1-65535, `connect_timeout`,
+`read_timeout`, and `overview_chunk_size` are positive integers, and the
+other overview sizes are non-negative integers. Only these top-level keys are accepted:
 unknown keys and tables are errors, and a repeated key is an error
 rather than overriding the earlier value. Configuration errors report
 only a category (syntax, unknown key, or invalid value) and line number;
