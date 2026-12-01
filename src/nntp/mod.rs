@@ -181,17 +181,13 @@ impl NntpSession {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Self, NntpError> {
-        let mut root_store = RootCertStore::empty();
-        let certificates = rustls_native_certs::load_native_certs();
-        for certificate in certificates.certs {
-            root_store
-                .add(certificate)
-                .map_err(|_| NntpError::protocol(ProtocolError::Tls))?;
-        }
-        if root_store.is_empty() {
-            return Err(NntpError::protocol(ProtocolError::Tls));
-        }
-
+        // Plaintext sessions never verify a certificate, so they must not
+        // depend on the system's certificate store.
+        let root_store = if use_tls {
+            root_store_from(rustls_native_certs::load_native_certs().certs)?
+        } else {
+            RootCertStore::empty()
+        };
         Self::connect_with_roots(host, port, use_tls, connect_timeout, io_timeout, root_store)
     }
 
@@ -642,6 +638,20 @@ impl NntpSession {
         }
         Ok(response.data)
     }
+}
+
+/// A root store of the `certificates` rustls can use. System stores can hold
+/// certificates rustls rejects; skipping them keeps the rest usable. With
+/// none usable, TLS cannot verify any server.
+fn root_store_from(
+    certificates: Vec<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<RootCertStore, NntpError> {
+    let mut root_store = RootCertStore::empty();
+    root_store.add_parsable_certificates(certificates);
+    if root_store.is_empty() {
+        return Err(NntpError::protocol(ProtocolError::Tls));
+    }
+    Ok(root_store)
 }
 
 fn parse_status(line: &[u8]) -> Option<u16> {
@@ -1615,6 +1625,26 @@ mod tests {
             ))
             .unwrap();
         roots
+    }
+
+    #[test]
+    fn root_store_skips_unusable_certificates_and_needs_one_usable() {
+        use rustls::pki_types::CertificateDer;
+        let garbage = || CertificateDer::from(b"not a certificate".to_vec());
+        let roots = root_store_from(vec![
+            garbage(),
+            CertificateDer::from(TLS_TEST_CERTIFICATE.to_vec()),
+        ])
+        .unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(
+            root_store_from(vec![garbage()]).unwrap_err().protocol,
+            ProtocolError::Tls
+        );
+        assert_eq!(
+            root_store_from(Vec::new()).unwrap_err().protocol,
+            ProtocolError::Tls
+        );
     }
 
     #[test]

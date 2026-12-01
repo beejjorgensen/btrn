@@ -49,7 +49,7 @@ The server greeting is the first response after connecting:
 * `201` means posting is prohibited.
 * Any other greeting is a connection-level failure.
 
-For secure connections, TLS must be established before reading the server greeting. Certificate verification should use the system trust store. Explicitly permitting a disabled certificate check is not an initial requirement.
+For secure connections, TLS must be established before reading the server greeting. Certificate verification should use the system trust store; certificates in it that rustls cannot use are skipped, and only a store with no usable certificate is a TLS error. Plaintext connections must not load or require the trust store. Explicitly permitting a disabled certificate check is not an initial requirement.
 
 ### Session Startup — In progress
 
