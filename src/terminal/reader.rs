@@ -1,6 +1,7 @@
 use crate::decoder;
 use crate::model::article::{ArticleMetadata, MessageId, RawArticle};
 use crate::nntp::{ArticleError, NntpSession};
+use crate::posting::draft::Quote;
 use crate::posting::PostingSettings;
 use crate::state::article_navigation::{plan_subtree_catch_up, ArticleNavigation, SubtreeAdvance};
 use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
@@ -11,6 +12,7 @@ use crate::terminal::article_view::{
     HeaderMode,
 };
 use crate::terminal::group_command::{confirm_operation_for_key, ConfirmOperation};
+use crate::terminal::posting::{run_post, run_unquoted_post, PostKind, PostingExit};
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
 use crate::terminal::thread_selector::{
@@ -843,14 +845,14 @@ pub(crate) fn run_interactive_in_session(
                             Ok(article) => {
                                 reader_state.set_current_article(article_number, article)
                             }
-                            Err(ReaderError::Article(ArticleError::ArticleNotFound { .. })) => {
+                            Err(ArticleError::ArticleNotFound { .. }) => {
                                 reader_state
                                     .drop_unavailable_article(state, article_number)
                                     .map_err(ReaderError::State)?;
                                 // `redraw` is still set: show where the reader moved.
                                 continue;
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => return Err(ReaderError::Article(error)),
                         }
                     }
                     let notice = reader_state.notice.take();
@@ -1005,7 +1007,6 @@ pub(crate) fn run_interactive_in_session(
                 redraw = reader_state.previous_unread_article(state).is_some();
             }
             operation @ (ReaderOperation::Followup | ReaderOperation::UnquotedPost) => {
-                use crate::terminal::posting::{run_post, run_unquoted_post, PostKind};
                 let Some(article_number) = reader_state.selected_article_number() else {
                     continue;
                 };
@@ -1014,16 +1015,14 @@ pub(crate) fn run_interactive_in_session(
                 };
                 let group = reader_state.threads.group_name.clone();
                 let exit = if operation == ReaderOperation::Followup {
-                    let quoting = PostKind::Followup(crate::posting::draft::Quote::Original);
+                    let quoting = PostKind::Followup(Quote::Original);
                     run_post(session, terminal, posting, &group, &article, &quoting)?
                 } else {
                     run_unquoted_post(session, terminal, posting, &group, &article)?
                 };
                 match exit {
-                    crate::terminal::posting::PostingExit::QuitApplication => {
-                        return Ok(ReaderExit::QuitApplication)
-                    }
-                    crate::terminal::posting::PostingExit::ReturnToArticle => {
+                    PostingExit::QuitApplication => return Ok(ReaderExit::QuitApplication),
+                    PostingExit::ReturnToArticle => {
                         reader_state.show_last_article_page();
                         redraw = true;
                     }
@@ -1121,22 +1120,16 @@ fn fetch_metadata_by_id(
         .map(|number| (number, article.metadata())))
 }
 
-fn fetch_decoded_article(
+/// Fetches article `article_number` in the selected group with `HEAD` and
+/// `BODY`, and decodes it for display.
+pub(crate) fn fetch_decoded_article(
     session: &mut NntpSession,
     article_number: u64,
-) -> Result<decoder::DecodedArticle, ReaderError> {
-    let headers = session
-        .article_headers(article_number)
-        .map_err(ReaderError::Article)?;
-    let body = session
-        .article_body(article_number)
-        .map_err(ReaderError::Article)?;
-    let mut lines = headers;
+) -> Result<decoder::DecodedArticle, ArticleError> {
+    let mut lines = session.article_headers(article_number)?;
     lines.push(Vec::new());
-    lines.extend(body);
-    let parsed = crate::model::article::RawArticle::parse(&lines);
-    let decoded = decoder::decode_article(&parsed.article);
-    Ok(decoded)
+    lines.extend(session.article_body(article_number)?);
+    Ok(decoder::decode_article(&RawArticle::parse(&lines).article))
 }
 
 #[derive(Debug)]

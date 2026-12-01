@@ -11,7 +11,6 @@ mod terminal;
 mod thread;
 
 use group_loader::LoadedGroupThreads;
-use model::article::RawArticle;
 use nntp::active::{parse_active_groups, ActiveGroupList};
 use nntp::{GroupSelection, NntpSession};
 use persistence::newsrc::NewsrcState;
@@ -195,17 +194,8 @@ fn present_one_article(
     name: &str,
     article_number: u64,
 ) {
-    let headers = session
-        .article_headers(article_number)
-        .unwrap_or_else(|error| fail(format_args!("HEAD {article_number} failed: {error}")));
-    let body = session
-        .article_body(article_number)
-        .unwrap_or_else(|error| fail(format_args!("BODY {article_number} failed: {error}")));
-    let mut lines = headers;
-    lines.push(Vec::new());
-    lines.extend(body);
-    let parsed = RawArticle::parse(&lines);
-    let decoded = decoder::decode_article(&parsed.article);
+    let decoded = terminal::reader::fetch_decoded_article(session, article_number)
+        .unwrap_or_else(|error| fail(format_args!("article {article_number} failed: {error}")));
     for issue in &decoded.issues {
         eprintln!("article decoding issue: {issue}");
     }
