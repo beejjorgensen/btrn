@@ -51,6 +51,20 @@ impl std::fmt::Display for StateError {
 
 impl std::error::Error for StateError {}
 
+impl GroupState {
+    fn rebuild_threads(&mut self) {
+        self.threads =
+            build_threads(
+                self.articles
+                    .iter()
+                    .map(|(article_number, metadata)| ThreadArticle {
+                        article_number: *article_number,
+                        metadata: metadata.clone(),
+                    }),
+            );
+    }
+}
+
 impl SessionState {
     pub fn load_overview(&mut self, group: &str, rows: OverviewRows) -> Result<(), StateError> {
         validate_group_name(group)?;
@@ -79,13 +93,25 @@ impl SessionState {
                 .articles
                 .insert(article.article_number, article.metadata);
         }
-        group_state.threads = build_threads(group_state.articles.iter().map(
-            |(article_number, metadata)| ThreadArticle {
-                article_number: *article_number,
-                metadata: metadata.clone(),
-            },
-        ));
+        group_state.rebuild_threads();
         Ok(())
+    }
+
+    /// Forgets the loaded metadata of an article the server reports it does
+    /// not have, and rebuilds the group's threads. Its replies then hang
+    /// under a placeholder for it. Read state is unchanged. Returns whether
+    /// the article was loaded.
+    pub fn unload_article(&mut self, group: &str, article_number: u64) -> Result<bool, StateError> {
+        validate_group_name(group)?;
+        let group_state = self
+            .groups
+            .get_mut(group)
+            .ok_or(StateError::GroupNotLoaded)?;
+        if group_state.articles.remove(&article_number).is_none() {
+            return Ok(false);
+        }
+        group_state.rebuild_threads();
+        Ok(true)
     }
 
     pub fn is_read(&self, group: &str, article_number: u64) -> bool {
@@ -285,6 +311,32 @@ mod tests {
             )
             .unwrap();
         state
+    }
+
+    #[test]
+    fn unloading_an_article_leaves_a_placeholder_and_read_state_alone() {
+        let mut state = junk_session();
+        state.mark_article_read("comp.test", 2).unwrap();
+        let newsrc = state.newsrc.clone();
+
+        assert_eq!(state.unload_article("comp.test", 2), Ok(true));
+        let group = &state.groups["comp.test"];
+        assert!(!group.articles.contains_key(&2));
+        assert!(!group.threads.nodes.contains_key(&2));
+        // 3 still names <b>, so it hangs under a placeholder that keeps it
+        // in 1's thread.
+        assert_eq!(group.threads.thread_first_article(3), Some(1));
+        assert_eq!(
+            group.threads.nodes[&3].unresolved_parent,
+            MessageId::parse(b"<b>")
+        );
+        assert_eq!(state.newsrc, newsrc);
+
+        assert_eq!(state.unload_article("comp.test", 2), Ok(false));
+        assert_eq!(
+            state.unload_article("other.test", 1),
+            Err(StateError::GroupNotLoaded)
+        );
     }
 
     #[test]

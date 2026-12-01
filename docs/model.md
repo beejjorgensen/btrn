@@ -89,6 +89,17 @@ Two mechanisms load parent metadata:
   [nntp.md](./nntp.md)) and adds it to the loaded group, under the article
   number from its `Xref` header.
 
+An overview row does not prove an article exists. When the server reports
+that a loaded article does not exist, `SessionState::unload_article` removes
+its metadata and rebuilds the group's threads without changing read state;
+its replies then hang under a placeholder for it. The reader marks such an
+article read separately, so it is not offered again in later sessions.
+
+Loading or unloading an article can join threads or change a thread's first
+article. `ReaderState` then re-identifies every thread in its reading run by
+its current first loaded article, dropping a thread that joined one earlier in
+the run so it is not read twice.
+
 The hierarchy should support:
 
 * finding the parent and children of an article or placeholder;
@@ -138,7 +149,7 @@ Within one session, an article may be retained in memory for navigation or de-du
 
 Read state is derived from `NewsrcState.read_ranges` and the current server number for each article in a group. An article selected for reading but not yet rendered should not be marked read merely by loading metadata.
 
-An article is marked read only after it has been selected and presented in article view, or by an explicit mark-read operation. This timing should be deterministic and testable.
+An article is marked read only after it has been selected and presented in article view, by an explicit mark-read operation, or when the server reports that it no longer exists (see [screens.md](./screens.md)). This timing should be deterministic and testable.
 
 The initial command-line article view accepts `--group <name> --article <number>`. It retrieves headers and body, renders the article, and marks it read only after the terminal output has been flushed successfully. The updated newsrc is then saved atomically.
 

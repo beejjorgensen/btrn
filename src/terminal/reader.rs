@@ -162,6 +162,10 @@ pub(crate) fn catch_up_question(group: &str) -> String {
     format!("Mark everything in {group} as read? [yn]")
 }
 
+/// Shown on the next article prompt after the server reported that the
+/// article the reader was moving to no longer exists.
+const SKIPPED_UNAVAILABLE_NOTICE: &str = "Skipped an article the server no longer has.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReaderScreen {
     Threads,
@@ -448,6 +452,7 @@ impl ReaderState {
                 }],
             )
             .map_err(ReaderStateError::State)?;
+        self.resync_reading_threads(state);
         let first = state
             .groups
             .get(&group)
@@ -461,6 +466,98 @@ impl ReaderState {
             *root = first;
         }
         Ok(())
+    }
+
+    /// Handles the server reporting that `article_number` does not exist
+    /// (it expired or was cancelled after the overview was loaded). It is
+    /// marked read, since it can never be shown, and unloaded, and the reader
+    /// moves to the first unread article left in the current thread, else
+    /// the next thread in the reading run, else the thread selector. A
+    /// notice on the next article prompt says an article was skipped.
+    pub(crate) fn drop_unavailable_article(
+        &mut self,
+        state: &mut SessionState,
+        article_number: u64,
+    ) -> Result<(), ReaderStateError> {
+        let group = self.threads.group_name.clone();
+        // The thread may be named by the article being unloaded; name it by
+        // another of its articles so it stays in the reading run.
+        let tree = &state
+            .groups
+            .get(&group)
+            .ok_or(ReaderStateError::State(StateError::GroupNotLoaded))?
+            .threads;
+        if tree.nodes.contains_key(&article_number) {
+            let survivor = tree
+                .walk_articles(&tree.top(&ThreadRef::Article(article_number)))
+                .into_iter()
+                .find(|number| *number != article_number);
+            if let Some(survivor) = survivor {
+                for root in &mut self.reading_threads {
+                    if *root == article_number {
+                        *root = survivor;
+                    }
+                }
+            }
+        }
+        state
+            .mark_article_read(&group, article_number)
+            .map_err(ReaderStateError::State)?;
+        state
+            .unload_article(&group, article_number)
+            .map_err(ReaderStateError::State)?;
+        let current_kept = self.resync_reading_threads(state);
+        self.refresh_threads(state);
+
+        if current_kept {
+            self.open_reading_thread(state)?;
+            let has_unread = self
+                .selected_article_number()
+                .is_some_and(|number| !state.is_read(&group, number));
+            if !has_unread && !self.advance_to_next_thread(state)? {
+                self.close_article(state);
+                return Ok(());
+            }
+        } else if self.reading_thread_index < self.reading_threads.len() {
+            self.open_reading_thread(state)?;
+        } else {
+            self.close_article(state);
+            return Ok(());
+        }
+        self.notice = Some(SKIPPED_UNAVAILABLE_NOTICE);
+        Ok(())
+    }
+
+    /// Re-identifies each thread in the reading run by its first loaded
+    /// article after the thread tree changed: a fetched article can join
+    /// threads, and an unloaded one can change or remove a thread's first
+    /// article. A thread joined to one earlier in the run is dropped, so it
+    /// is not read twice. Returns whether the current thread is still in the
+    /// run; when it is not, the index names the next remaining thread.
+    fn resync_reading_threads(&mut self, state: &SessionState) -> bool {
+        let tree = state
+            .groups
+            .get(&self.threads.group_name)
+            .map(|group| &group.threads);
+        let mut threads: Vec<u64> = Vec::new();
+        let mut current = (None, false);
+        for (index, root) in self.reading_threads.iter().enumerate() {
+            let first = tree.and_then(|tree| tree.thread_first_article(*root));
+            if let Some(first) = first {
+                if !threads.contains(&first) {
+                    threads.push(first);
+                }
+            }
+            if index == self.reading_thread_index {
+                current = match first {
+                    Some(first) => (threads.iter().position(|kept| *kept == first), true),
+                    None => (Some(threads.len()), false),
+                };
+            }
+        }
+        self.reading_thread_index = current.0.unwrap_or(threads.len());
+        self.reading_threads = threads;
+        current.1
     }
 
     fn next_unread_article(&mut self, state: &SessionState) -> Option<u64> {
@@ -742,8 +839,19 @@ pub(crate) fn run_interactive_in_session(
                     let (width, height) = terminal::size()?;
                     let fresh = reader_state.cached_article(article_number).is_none();
                     if fresh {
-                        let article = fetch_decoded_article(session, article_number)?;
-                        reader_state.set_current_article(article_number, article);
+                        match fetch_decoded_article(session, article_number) {
+                            Ok(article) => {
+                                reader_state.set_current_article(article_number, article)
+                            }
+                            Err(ReaderError::Article(ArticleError::ArticleNotFound { .. })) => {
+                                reader_state
+                                    .drop_unavailable_article(state, article_number)
+                                    .map_err(ReaderError::State)?;
+                                // `redraw` is still set: show where the reader moved.
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     let notice = reader_state.notice.take();
                     let (context, layout) = reader_state
@@ -1864,6 +1972,123 @@ mod tests {
         assert!(!state.is_read("comp.test", 3));
         assert!(state.newsrc.entry("comp.test").is_none());
         assert_eq!(reader.reading_threads, [3]);
+    }
+
+    #[test]
+    fn adopting_a_parent_that_joins_a_later_reading_thread_reads_it_once() {
+        // 5 replies to <m> and 3 replies to <p>: two threads, read 5 first.
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    loaded_article(5, "y", Some("m")),
+                    loaded_article(3, "x", Some("p")),
+                ],
+            )
+            .unwrap();
+        let mut reader = reader_for(&state);
+        reader.start_reading(&state).unwrap();
+        assert_eq!(reader.reading_threads, [5, 3]);
+
+        // <m>, fetched as 1, replies to <p>, so both threads now share it.
+        let parent = loaded_article(1, "m", Some("p"));
+        reader
+            .adopt_fetched_article(&mut state, 1, parent.metadata)
+            .unwrap();
+        assert_eq!(reader.reading_threads, [1]);
+        let navigation = reader.article_navigation.as_ref().unwrap();
+        assert_eq!(navigation.article_numbers(), [1, 5, 3]);
+
+        // Finishing the merged thread ends the run instead of failing to
+        // open 3 as a thread of its own.
+        assert!(!reader.advance_to_next_thread(&state).unwrap());
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+    }
+
+    #[test]
+    fn an_unavailable_article_is_skipped_within_its_thread() {
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    loaded_article(1, "a", None),
+                    loaded_article(2, "b", Some("a")),
+                    loaded_article(3, "c", Some("b")),
+                ],
+            )
+            .unwrap();
+        let mut reader = reader_for(&state);
+        reader.start_reading(&state).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(1));
+
+        reader.drop_unavailable_article(&mut state, 1).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(2));
+        assert_eq!(reader.reading_threads, [2]);
+        assert_eq!(reader.notice, Some(SKIPPED_UNAVAILABLE_NOTICE));
+        assert!(!state.groups["comp.test"].articles.contains_key(&1));
+        // Only the skipped article is marked read, keeping the unsubscribed
+        // marker a mark-read operation gives a missing group.
+        assert_eq!(state.newsrc.serialize(), "comp.test! 1\n");
+    }
+
+    #[test]
+    fn an_unavailable_last_unread_article_moves_to_the_next_thread() {
+        // Thread 4 <- 5 with 4 read, then thread 3.
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    loaded_article(4, "a", None),
+                    loaded_article(5, "b", Some("a")),
+                    loaded_article(3, "c", None),
+                ],
+            )
+            .unwrap();
+        state.mark_article_read("comp.test", 4).unwrap();
+        let mut reader = reader_for(&state);
+        reader.start_reading(&state).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(5));
+
+        reader.drop_unavailable_article(&mut state, 5).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(3));
+        assert_eq!(reader.notice, Some(SKIPPED_UNAVAILABLE_NOTICE));
+        assert!(state.is_read("comp.test", 5));
+        assert!(!state.is_read("comp.test", 3));
+    }
+
+    #[test]
+    fn an_unavailable_single_article_thread_opens_the_next_thread() {
+        let mut state = session_with_threads(2);
+        let mut reader = reader_for(&state);
+        reader.start_reading(&state).unwrap();
+        assert_eq!(reader.selected_article_number(), Some(2));
+
+        reader.drop_unavailable_article(&mut state, 2).unwrap();
+        assert_eq!(reader.reading_threads, [1]);
+        assert_eq!(reader.selected_article_number(), Some(1));
+        assert_eq!(reader.notice, Some(SKIPPED_UNAVAILABLE_NOTICE));
+    }
+
+    #[test]
+    fn an_unavailable_article_in_the_last_thread_returns_to_the_selector() {
+        let mut state = session_with_threads(2);
+        let mut reader = reader_for(&state);
+        reader.marked_threads.insert(1);
+        reader.start_reading(&state).unwrap();
+
+        reader.drop_unavailable_article(&mut state, 1).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert_eq!(reader.notice, None);
+        let roots = reader
+            .threads
+            .rows
+            .iter()
+            .map(|row| row.root_article_number)
+            .collect::<Vec<_>>();
+        assert_eq!(roots, [2]);
     }
     /// The reader on each screen `c` works from: the thread selector on its
     /// second page with a mark, and the article at its MORE prompt and its

@@ -17,7 +17,7 @@ applyTo:
 - Page data is derived layout state and must refresh after terminal resize.
 - The currently presented article is fully inverse in the thread hierarchy; previously viewed articles invert only their numbers.
 - Draw thread placeholders as `(?)` cells joined like other nodes; a placeholder has no subject number and is never highlighted (see [screens](../../docs/screens.md#thread-hierarchy--implemented)).
-- Mark an article read only after its first page has been rendered and flushed successfully; paging, redraw, and resize never change read state.
+- Mark an article read only after its first page has been rendered and flushed successfully, or when the server reports it no longer exists ([model](../../docs/model.md)); paging, redraw, and resize never change read state.
 - Keep pseudo-terminal coverage limited to the critical journeys defined in [testing specification](../../docs/testing.md#critical-e2e-journeys--planned).
 - Screen layouts and key bindings are specified in [screens](../../docs/screens.md).
 - To add or change a key, use the `add-key-binding` skill.

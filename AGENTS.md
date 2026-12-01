@@ -14,7 +14,7 @@ the linked documents in [docs/](docs/).
 - Apply bounded timeouts to network operations. Do not silently fall back from TLS to plaintext.
 - Preserve typed protocol failures and raw article bytes until the appropriate decoder/model boundary.
 - Make state and key-handling transitions testable without a live socket or terminal.
-- Mark article read only after presentation in article view or through an explicit mark-read operation.
+- Mark article read only after presentation in article view, through an explicit mark-read operation, or when the server reports that the article no longer exists.
 - Use the server article number and group for newsrc state. Never persist article bodies, overview rows, headers, or thread structures (except the temporary posting composition file).
 - Keep the full specification in `docs/`, not in always-loaded agent instructions.
 

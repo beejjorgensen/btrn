@@ -391,6 +391,14 @@ The article is marked read after its first page is presented. Paging, `r`,
 Ctrl-R, `v`, and terminal resizes re-render the in-memory article at the new size without
 fetching it again or changing read state.
 
+If the server reports that the article about to be shown no longer exists
+(`423` or `430`, because it expired or was cancelled after the overview was
+loaded), the reader must not exit. It marks the article read, since it can
+never be shown, unloads it (see [model.md](./model.md)), and shows the first
+unread article left in the current thread, else the next thread in the
+reading run, else returns to the thread selector. When an article is shown, its prompt is followed by
+`Skipped an article the server no longer has.` until the next redraw.
+
 Keys:
 
 * Space: show the next page; on the last page, show the next unread article in

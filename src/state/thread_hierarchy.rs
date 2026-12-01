@@ -133,8 +133,14 @@ fn subject_indexes(
 /// Strips any number of leading `Re:` prefixes and surrounding whitespace.
 fn normalize_subject(subject: &str) -> String {
     let mut rest = subject.trim();
-    while rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("re:") {
-        rest = rest[3..].trim_start();
+    // `get` is `None` when byte 3 falls inside a multibyte character, which
+    // can never begin with the ASCII `re:` anyway.
+    while let Some(after) = rest
+        .get(..3)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("re:"))
+        .map(|_| &rest[3..])
+    {
+        rest = after.trim_start();
     }
     rest.to_owned()
 }
@@ -742,5 +748,26 @@ mod tests {
         assert_eq!(normalize_subject("  Re: RE:re: topic "), "topic");
         assert_eq!(normalize_subject("Reply"), "Reply");
         assert_eq!(normalize_subject("Re:"), "");
+    }
+
+    #[test]
+    fn subject_normalization_handles_multibyte_characters_near_the_prefix() {
+        // Byte 3 of each falls inside a multibyte character.
+        assert_eq!(normalize_subject("éé topic"), "éé topic");
+        assert_eq!(normalize_subject("Re: éé"), "éé");
+        assert_eq!(normalize_subject("Ré: x"), "Ré: x");
+        assert_eq!(normalize_subject("€"), "€");
+    }
+
+    #[test]
+    fn non_ascii_subjects_build_a_hierarchy() {
+        let state = session(vec![
+            article(1, "root", None, "Äöü Grüße"),
+            article(2, "reply", Some("root"), "Re: Äöü Grüße"),
+            article(3, "other", Some("root"), "日本語"),
+        ]);
+        let grid = build_hierarchy(&state, "comp.test", 1, 2, None).unwrap();
+        // The reply shares the root's subject number; the other subject is 2.
+        assert_eq!(texts(grid.rows()), ["(1)+-[1]", "   \\-(2)"]);
     }
 }
