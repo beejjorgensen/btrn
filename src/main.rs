@@ -71,10 +71,7 @@ fn main() {
         ));
     }
 
-    let capabilities = match session.discover_capabilities() {
-        Ok(capabilities) => capabilities.clone(),
-        Err(error) => fail(format_args!("CAPABILITIES failed: {error}")),
-    };
+    let mut capabilities = discover_capabilities(&mut session);
 
     if let Some(credentials) = config
         .resolve_credentials()
@@ -83,6 +80,8 @@ fn main() {
         if let Err(error) = session.authenticate(&credentials.username, &credentials.password) {
             fail(format_args!("authentication failed: {error}"));
         }
+        // Authentication discards the earlier capabilities (RFC 4643).
+        capabilities = discover_capabilities(&mut session);
     }
 
     if let Err(message) = arguments.check_combinations() {
@@ -125,6 +124,13 @@ fn main() {
             "{} {} {} {:?}",
             group.name, group.first_article, group.last_article, group.posting_status
         );
+    }
+}
+
+fn discover_capabilities(session: &mut NntpSession) -> nntp::ServerCapabilities {
+    match session.discover_capabilities() {
+        Ok(capabilities) => capabilities.clone(),
+        Err(error) => fail(format_args!("CAPABILITIES failed: {error}")),
     }
 }
 

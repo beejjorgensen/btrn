@@ -59,7 +59,11 @@ After the greeting, use this order:
 2. Send `CAPABILITIES`.
 3. Parse and retain server capabilities.
 4. Authenticate if the configuration supplies credentials or a password command.
-5. Verify or refresh the active reader state.
+5. After successful authentication, send `CAPABILITIES` again. RFC 4643
+   requires discarding earlier capabilities, and servers often list `READER`
+   or `OVER` only to authenticated clients. `NntpSession::authenticate` drops
+   the cached capabilities and overview format on success.
+6. Verify or refresh the active reader state.
 
 `MODE READER` is preferred over assuming a transit-only session. A server may reject it or omit it in unsupported configurations; a non-fatal rejection must be distinguishable from a connection or authentication failure. The app must not claim support for an unsupported mode.
 

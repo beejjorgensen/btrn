@@ -440,7 +440,10 @@ impl NntpSession {
             .execute(&format!("AUTHINFO USER {username}"), false)
             .map_err(AuthenticationError::Transport)?;
         match response.status {
-            281 => return Ok(()),
+            281 => {
+                self.forget_pre_authentication_state();
+                return Ok(());
+            }
             381 => {}
             480 => return Err(AuthenticationError::ChallengeRequired),
             481 | 482 | 502 | 503 => {
@@ -453,13 +456,25 @@ impl NntpSession {
             .execute(&format!("AUTHINFO PASS {password}"), false)
             .map_err(AuthenticationError::Transport)?;
         match response.status {
-            281 => Ok(()),
+            281 => {
+                self.forget_pre_authentication_state();
+                Ok(())
+            }
             480 => Err(AuthenticationError::ChallengeRequired),
             481 | 482 | 502 | 503 => {
                 Err(AuthenticationError::AuthenticationFailed(response.status))
             }
             status => Err(AuthenticationError::UnexpectedStatus(status)),
         }
+    }
+
+    /// RFC 4643 section 2.5: after authenticating, capabilities learned
+    /// before it may be wrong (servers often list `OVER` or `READER` only to
+    /// authenticated clients), so they and the overview format are dropped
+    /// and must be discovered again.
+    fn forget_pre_authentication_state(&mut self) {
+        self.capabilities = None;
+        self.overview_format = None;
     }
 
     pub fn list_active(&mut self) -> Result<NntpResponse, NntpError> {
@@ -842,6 +857,32 @@ mod tests {
             session.authenticate("rejected", "secret"),
             Err(AuthenticationError::AuthenticationFailed(481))
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn authentication_discards_capabilities_learned_before_it() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"200 server ready\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, "CAPABILITIES");
+            stream
+                .write_all(b"101 before\r\nVERSION 2\r\nAUTHINFO USER\r\n.\r\n")
+                .unwrap();
+            read_command(&mut reader, "AUTHINFO USER reader");
+            stream.write_all(b"381 password required\r\n").unwrap();
+            read_command(&mut reader, "AUTHINFO PASS secret");
+            stream.write_all(b"281 accepted\r\n").unwrap();
+            read_command(&mut reader, "CAPABILITIES");
+            stream
+                .write_all(b"101 after\r\nVERSION 2\r\nREADER\r\nOVER\r\n.\r\n")
+                .unwrap();
+        });
+        let mut session = connect(address).unwrap();
+        assert!(!session.discover_capabilities().unwrap().supports_overview());
+        session.authenticate("reader", "secret").unwrap();
+        assert_eq!(session.server_capabilities(), None);
+        assert!(session.discover_capabilities().unwrap().supports_overview());
         server.join().unwrap();
     }
 
