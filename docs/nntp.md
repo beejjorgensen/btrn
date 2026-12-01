@@ -152,7 +152,18 @@ Parse `LIST ACTIVE` each line as:
 * `m`: moderated;
 * `n`: posting prohibited.
 
-`LIST ACTIVE` wildmat syntax should be avoided unless a focused group search is added. Unknown status values should be preserved or normalized as unknown rather than mapped to posting prohibited.
+Unknown status values should be preserved or normalized as unknown rather than mapped to posting prohibited.
+
+The interactive newsgroup selector starts from the subscribed groups only, since a full `LIST ACTIVE` can be megabytes. `NntpSession::list_active_groups` asks for named groups with comma-joined wildmat arguments, as planned by `active::plan_named_list_commands`:
+
+* names are joined with `,` into `LIST ACTIVE a,b,c` commands of at most 512 bytes each, CRLF included (`MAX_STANDARD_COMMAND_BYTES`, the RFC 3977 command-line limit), sent one at a time in name order;
+* a name is unlistable, and never sent, when a wildmat could not match exactly it: it is not a valid single argument, contains `*`, `?`, `[`, `]`, `\`, `!`, or `,`, or does not fit in one command by itself;
+* only the first row for each requested name is kept (`active::retain_named_groups`), so a server that ignores or widens the pattern still yields exactly the requested groups;
+* malformed rows are reported with line numbers counted across all responses;
+* with nothing to ask for, no command is sent;
+* a reply other than `215` to any command is returned as `NamedActiveList::PatternRejected`. At startup the caller then fetches the full list instead and reports that it did; it must never switch silently.
+
+The full list is fetched with plain `LIST ACTIVE` only when something needs every group; see [runtime](./runtime.md#cli-and-headless-selector-models--in-progress).
 
 When metadata for a group is needed:
 

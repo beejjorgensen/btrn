@@ -12,6 +12,14 @@ pub enum GroupCommand {
     Subscribe { group: String },
 }
 
+impl GroupCommand {
+    /// Whether running the command needs the server's full group list,
+    /// which is fetched only on first need.
+    pub fn needs_full_list(&self) -> bool {
+        matches!(self, Self::ListUnsubscribed { .. })
+    }
+}
+
 /// The result of parsing a `Cmd:` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedCommand {
@@ -73,6 +81,18 @@ mod tests {
     use crate::nntp::active::{ActiveGroup, PostingStatus};
     use crate::persistence::newsrc::{NewsrcEntry, NewsrcState};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn only_listing_needs_the_full_group_list() {
+        assert!(GroupCommand::ListUnsubscribed {
+            pattern: String::new()
+        }
+        .needs_full_list());
+        assert!(!GroupCommand::Subscribe {
+            group: "a.test".into()
+        }
+        .needs_full_list());
+    }
 
     fn list(pattern: &str) -> ParsedCommand {
         ParsedCommand::Command(GroupCommand::ListUnsubscribed {

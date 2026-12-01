@@ -236,13 +236,25 @@ fn group_row_y(page: &GroupPage, group_index: usize) -> Option<u16> {
         .and_then(|visible_index| u16::try_from(visible_index + 2).ok())
 }
 
+/// Shown on the `Cmd:` row while the full group list is fetched.
+const LOADING_GROUP_LIST: &str = "Loading newsgroup list...";
+
+/// Runs the newsgroup selector over `subscribed`, the active rows of the
+/// subscribed groups. A command that needs every group (`l`) uses
+/// `full_list`, calling `fetch_full_list` to fill it on first need; it stays
+/// filled for later calls. A fetch failure ends the selector with an error.
 pub(crate) fn run_interactive_in_session(
-    active: &ActiveGroupList,
+    subscribed: &ActiveGroupList,
+    full_list: &mut Option<ActiveGroupList>,
+    mut fetch_full_list: impl FnMut() -> Result<ActiveGroupList, String>,
     newsrc: &NewsrcState,
     terminal: &mut TerminalSession,
 ) -> io::Result<GroupSelectorExit> {
-    let all_groups = GroupSelector::from_active(active, newsrc);
-    let mut screen = GroupSelectorScreen::new(all_groups.clone(), newsrc);
+    let mut screen =
+        GroupSelectorScreen::new(GroupSelector::from_active(subscribed, newsrc), newsrc);
+    // Built from `full_list` the first time a command needs it.
+    let mut all_groups: Option<GroupSelector> = None;
+    let no_groups = GroupSelector::default();
     let mut mode = Mode::Select;
     let mut redraw = true;
     loop {
@@ -297,12 +309,25 @@ pub(crate) fn run_interactive_in_session(
                     PromptStep::Run(command) => {
                         let (width, height) = terminal::size()?;
                         let row = current_prompt_row(&mut screen, height);
-                        match group_command::run_command(
-                            &command,
-                            &prompt.input,
-                            &all_groups,
-                            height,
-                        ) {
+                        let groups = if command.needs_full_list() {
+                            let list = match full_list {
+                                Some(list) => list,
+                                None => {
+                                    group_command::render_line_at(
+                                        &mut terminal.output,
+                                        row,
+                                        LOADING_GROUP_LIST,
+                                        width,
+                                    )?;
+                                    full_list.insert(fetch_full_list().map_err(io::Error::other)?)
+                                }
+                            };
+                            &*all_groups
+                                .get_or_insert_with(|| GroupSelector::from_active(list, newsrc))
+                        } else {
+                            &no_groups
+                        };
+                        match group_command::run_command(&command, &prompt.input, groups, height) {
                             CommandView::Results(results) => {
                                 group_command::render_results_page(
                                     &mut terminal.output,
@@ -816,6 +841,15 @@ mod tests {
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
             ["sub.unread"]
+        );
+
+        // Startup lists only the subscribed groups; the screen is the same.
+        let mut subscribed = active.clone();
+        crate::nntp::active::retain_named_groups(&mut subscribed, &newsrc.subscribed_groups());
+        assert_eq!(subscribed.groups.len(), 2);
+        assert_eq!(
+            GroupSelectorScreen::new(GroupSelector::from_active(&subscribed, &newsrc), &newsrc),
+            screen
         );
     }
 

@@ -6,6 +6,44 @@ Text inside `[[double square brackets]]` is rendered in inverse colors without
 the brackets. Most keystrokes take effect immediately; pressing Return is not
 required except where noted.
 
+## Startup Status — Implemented
+
+In interactive mode, while btrn connects and loads before its first screen,
+it prints one line per step on standard output:
+
+| Step | Text |
+| --- | --- |
+| connecting, from before the TCP connection to the end of `CAPABILITIES` | `Connecting to <host>...` |
+| resolving the password and authenticating, only when a username is configured | `Logging in...` |
+| asking for the subscribed groups' `LIST ACTIVE` rows | `Loading newsgroups...` |
+| fetching the full group list after that request is rejected | `Loading full newsgroup list...` |
+| `--group <name>`: selecting the group | `Opening <name>...` |
+| `--group <name>`: loading its overview | `Loading threads...` |
+
+Each step's line is ended when the next output starts, so the next step
+starts on a new line. Only the connecting step's line gets `Done.` appended
+when it succeeds (`startup_status::show_with_done`):
+
+```
+Connecting to example.com...Done.
+Logging in...
+Loading newsgroups...
+```
+
+The last line is ended just before the first full screen opens
+(`TerminalSession::enter`), so the lines remain on the normal screen after
+btrn exits. A diagnostic printed after a step succeeds ends it the same way.
+A failure message, and the notice that the server rejected the
+subscribed-group request, end the open line without `Done.`.
+
+The lines are drawn in the normal screen and terminal mode, not the full
+screen, so Ctrl-C still interrupts a slow connection and a password command
+can use the terminal for a prompt (`src/terminal/startup_status.rs`). Step
+text is fitted to leave the last terminal column free, and on the
+connecting line also room for `Done.`. Control characters become U+FFFD. The lines are shown only when standard
+output is a terminal, and never in non-interactive modes. They never contain
+credentials or the password command.
+
 ## Newsgroup and Thread Selector Common — In progress
 
 Selectors can have multiple pages. The footer indicates the current page:
@@ -123,6 +161,11 @@ The first word names the command. Commands are parsed by
   subscribed: groups marked `!` in the newsrc and groups absent from it.
   Subscribed (`:`) groups are never listed.
 * Groups are listed in the same name order as `GroupSelector::from_active`.
+* The newsgroup selector starts with only the subscribed groups' rows, so
+  the first `l` in a run fetches the server's full group list. While it
+  loads, the `Cmd:` line is replaced, on the same row and in plain video, by
+  `Loading newsgroup list...`. Later `l` commands reuse that list (see
+  [runtime](./runtime.md#cli-and-headless-selector-models--in-progress)).
 
 ```
 Cmd: l rust

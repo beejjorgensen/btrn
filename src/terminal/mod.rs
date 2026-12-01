@@ -5,6 +5,7 @@ pub(crate) mod posting;
 pub mod reader;
 mod selector;
 pub(crate) mod session;
+pub(crate) mod startup_status;
 mod thread_selector;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};

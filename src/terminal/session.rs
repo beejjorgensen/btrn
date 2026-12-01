@@ -34,6 +34,7 @@ pub(crate) struct TerminalSession {
 
 impl TerminalSession {
     pub(crate) fn enter() -> io::Result<Self> {
+        super::startup_status::finish();
         install_panic_hook();
         let mut output = io::stdout();
         execute!(output, EnterAlternateScreen)?;

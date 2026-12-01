@@ -59,6 +59,21 @@ Command-line entry points:
 * `--interactive` opens the newsgroup selector; `--interactive --group <name>`
   opens that group's thread selector directly, and `q` there exits to the
   shell.
+* Until the first screen opens, `--interactive` prints
+  [startup progress lines](./screens.md#startup-status--implemented).
+* Without `--group`, the newsgroup selector starts from the `LIST ACTIVE`
+  rows of the newsrc's subscribed groups only (`load_selector_groups` in
+  `src/main.rs`, using the named-group listing in
+  [nntp.md](./nntp.md#group-operations--in-progress)). Subscribed names
+  that cannot be asked for by name are reported and not shown. The full group
+  list is fetched the first time a command needs every group (`l`, see
+  `GroupCommand::needs_full_list`) and kept for the rest of the run. If the
+  server rejects the named listing at startup, the full list is fetched then
+  instead, with a diagnostic, and kept the same way. After `g` subscribes a
+  group, its row is taken from the full list when that has been fetched, else
+  asked for by name (`add_subscribed_row`).
+* With neither `--group` nor `--interactive`, the full `LIST ACTIVE` result is
+  printed: the group count, then one line per group.
 * `--group <name>` without `--interactive` loads the group's overview chunks
   (see [nntp.md](./nntp.md)) into `SessionState`, builds the headless thread
   list, and prints thread summaries with unread counts. `--flat` prints the

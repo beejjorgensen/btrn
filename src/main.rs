@@ -12,7 +12,7 @@ mod thread;
 
 use group_loader::LoadedGroupThreads;
 use nntp::active::{parse_active_groups, ActiveGroupList};
-use nntp::{GroupSelection, NntpSession};
+use nntp::{GroupSelection, NamedActiveList, NntpSession};
 use persistence::newsrc::NewsrcState;
 use posting::PostingSettings;
 use state::SessionState;
@@ -21,6 +21,7 @@ use std::fs;
 use std::io;
 use terminal::group_selector::GroupSelectorExit;
 use terminal::session::TerminalSession;
+use terminal::startup_status;
 
 fn main() {
     let arguments = cli::Arguments::parse(std::env::args().skip(1))
@@ -51,6 +52,10 @@ fn main() {
         usage_error(config::ConfigError::MissingServer);
     };
 
+    if arguments.interactive {
+        startup_status::enable();
+    }
+    startup_status::show_with_done(&format!("Connecting to {host}..."));
     let mut session = NntpSession::connect(
         host,
         config.port(),
@@ -72,6 +77,9 @@ fn main() {
 
     let mut capabilities = discover_capabilities(&mut session);
 
+    if config.username.is_some() {
+        startup_status::show("Logging in...");
+    }
     if let Some(credentials) = config
         .resolve_credentials()
         .unwrap_or_else(|error| fail(format_args!("credentials failed: {error}")))
@@ -88,31 +96,28 @@ fn main() {
         return;
     }
 
-    let active = session
-        .list_active()
-        .unwrap_or_else(|error| fail(format_args!("LIST ACTIVE failed: {error}")));
-    if active.status != 215 {
-        fail(format_args!("LIST ACTIVE failed: status {}", active.status));
-    }
-
-    let groups = parse_active_groups(&active.data);
-    for invalid in &groups.invalid_lines {
-        eprintln!(
-            "ignoring malformed LIST ACTIVE row {}: {:?}",
-            invalid.line_number, invalid.reason
-        );
-    }
     if !capabilities.invalid_lines.is_empty() {
-        eprintln!(
+        print_diagnostics(&[format!(
             "ignored malformed CAPABILITIES lines: {:?}",
             capabilities.invalid_lines
-        );
+        )]);
     }
     if arguments.interactive {
-        run_group_selector(&mut session, &config, &posting_settings, &groups);
+        let state = load_session_state(&config);
+        let (subscribed, full_list) = load_selector_groups(&mut session, &state.newsrc);
+        run_group_selector(
+            &mut session,
+            &config,
+            &posting_settings,
+            state,
+            subscribed,
+            full_list,
+        );
         return;
     }
 
+    let groups = fetch_full_list(&mut session).unwrap_or_else(|message| fail(message));
+    print_diagnostics(&active_rows_report(&groups));
     println!("{}", groups.groups.len());
     for group in groups.groups {
         println!(
@@ -120,6 +125,115 @@ fn main() {
             group.name, group.first_article, group.last_article, group.posting_status
         );
     }
+}
+
+/// The server's full group list.
+fn fetch_full_list(session: &mut NntpSession) -> Result<ActiveGroupList, String> {
+    let active = session
+        .list_active()
+        .map_err(|error| format!("LIST ACTIVE failed: {error}"))?;
+    if active.status != 215 {
+        return Err(format!("LIST ACTIVE failed: status {}", active.status));
+    }
+    Ok(parse_active_groups(&active.data))
+}
+
+/// The newsgroup selector's starting rows: those of the subscribed groups,
+/// asked for by name. When the server rejects that, the full list is fetched
+/// instead and also returned, to serve the commands that need every group.
+fn load_selector_groups(
+    session: &mut NntpSession,
+    newsrc: &NewsrcState,
+) -> (ActiveGroupList, Option<ActiveGroupList>) {
+    let names = newsrc.subscribed_groups();
+    startup_status::show("Loading newsgroups...");
+    let listing = session
+        .list_active_groups(&names)
+        .unwrap_or_else(|error| fail(format_args!("LIST ACTIVE failed: {error}")));
+    match listing {
+        NamedActiveList::Listed { list, unlistable } => {
+            print_diagnostics(&unlistable_report(&unlistable));
+            print_diagnostics(&active_rows_report(&list));
+            (list, None)
+        }
+        NamedActiveList::PatternRejected { status } => {
+            startup_status::end_line();
+            print_diagnostics(&[format!(
+                "LIST ACTIVE with group names failed with status {status}; \
+                 fetching the full group list"
+            )]);
+            startup_status::show("Loading full newsgroup list...");
+            let full = fetch_full_list(session).unwrap_or_else(|message| fail(message));
+            print_diagnostics(&active_rows_report(&full));
+            let mut subscribed = full.clone();
+            nntp::active::retain_named_groups(&mut subscribed, &names);
+            (subscribed, Some(full))
+        }
+    }
+}
+
+/// Adds the active row of newly subscribed `name` to `subscribed`, from the
+/// full list when it has been fetched, else by asking the server for it. A
+/// group the server does not list stays absent.
+fn add_subscribed_row(
+    session: &mut NntpSession,
+    subscribed: &mut ActiveGroupList,
+    full_list: Option<&ActiveGroupList>,
+    name: &str,
+    deferred: &mut Vec<String>,
+) -> Result<(), String> {
+    if subscribed.groups.iter().any(|group| group.name == name) {
+        return Ok(());
+    }
+    let rows = match full_list {
+        Some(full) => full
+            .groups
+            .iter()
+            .filter(|group| group.name == name)
+            .take(1)
+            .cloned()
+            .collect(),
+        None => match session
+            .list_active_groups(&[name])
+            .map_err(|error| format!("LIST ACTIVE {name} failed: {error}"))?
+        {
+            NamedActiveList::Listed { list, unlistable } => {
+                deferred.extend(unlistable_report(&unlistable));
+                deferred.extend(active_rows_report(&list));
+                list.groups
+            }
+            NamedActiveList::PatternRejected { status } => {
+                deferred.push(format!(
+                    "LIST ACTIVE {name} failed with status {status}; \
+                     the group is subscribed but not shown"
+                ));
+                Vec::new()
+            }
+        },
+    };
+    subscribed.groups.extend(rows);
+    Ok(())
+}
+
+fn active_rows_report(list: &ActiveGroupList) -> Vec<String> {
+    list.invalid_lines
+        .iter()
+        .map(|invalid| {
+            format!(
+                "ignoring malformed LIST ACTIVE row {}: {:?}",
+                invalid.line_number, invalid.reason
+            )
+        })
+        .collect()
+}
+
+fn unlistable_report(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| {
+            format!("newsrc group {name:?} cannot be requested from the server by name; not shown")
+        })
+        .collect()
 }
 
 fn discover_capabilities(session: &mut NntpSession) -> nntp::ServerCapabilities {
@@ -138,13 +252,16 @@ fn run_group(
     arguments: &cli::Arguments,
     name: &str,
 ) {
+    startup_status::show(&format!("Opening {name}..."));
     let group = session
         .select_group(name)
         .unwrap_or_else(|error| fail(format_args!("GROUP {name} failed: {error}")));
+    startup_status::finish();
     println!(
         "{}: {} articles, range {}-{} (count consistent: {})",
         group.name, group.count, group.first_article, group.last_article, group.count_consistent
     );
+    startup_status::show("Loading threads...");
     let mut state = load_session_state(config);
     if arguments.interactive {
         let loaded = load_threads(session, &mut state, &group, config, name);
@@ -237,15 +354,22 @@ fn run_group_selector(
     session: &mut NntpSession,
     config: &config::Config,
     posting_settings: &PostingSettings,
-    groups: &ActiveGroupList,
+    mut state: SessionState,
+    mut subscribed: ActiveGroupList,
+    mut full_list: Option<ActiveGroupList>,
 ) {
-    let mut state = load_session_state(config);
     let mut terminal_session = TerminalSession::enter()
         .unwrap_or_else(|error| fail(format_args!("could not initialize terminal: {error}")));
     let mut deferred = Vec::new();
     'run: loop {
         let selected_groups = match terminal::group_selector::run_interactive_in_session(
-            groups,
+            &subscribed,
+            &mut full_list,
+            || {
+                let full = fetch_full_list(session)?;
+                deferred.extend(active_rows_report(&full));
+                Ok(full)
+            },
             &state.newsrc,
             &mut terminal_session,
         ) {
@@ -257,6 +381,15 @@ fn run_group_selector(
                         &deferred,
                         format_args!("could not write {}: {error}", config.newsrc_path.display()),
                     );
+                }
+                if let Err(message) = add_subscribed_row(
+                    session,
+                    &mut subscribed,
+                    full_list.as_ref(),
+                    &name,
+                    &mut deferred,
+                ) {
+                    fail_in_terminal(terminal_session, &deferred, message);
                 }
                 continue;
             }
@@ -345,9 +478,13 @@ fn load_session_state(config: &config::Config) -> SessionState {
             config.newsrc_path.display()
         )),
     };
-    for issue in &newsrc.issues {
-        eprintln!("newsrc line {}: {}", issue.line_number, issue.message);
-    }
+    print_diagnostics(
+        &newsrc
+            .issues
+            .iter()
+            .map(|issue| format!("newsrc line {}: {}", issue.line_number, issue.message))
+            .collect::<Vec<_>>(),
+    );
     SessionState {
         newsrc: newsrc.state,
         ..SessionState::default()
@@ -395,7 +532,12 @@ fn report_ignored_rows(name: &str, loaded: &LoadedGroupThreads) {
     print_diagnostics(&cli::ignored_rows_report(name, loaded));
 }
 
+/// Prints diagnostics to stderr. They follow a step that succeeded, so an
+/// open startup progress line is first finished as a success.
 fn print_diagnostics(lines: &[String]) {
+    if !lines.is_empty() {
+        startup_status::finish();
+    }
     for line in lines {
         eprintln!("{line}");
     }
@@ -418,6 +560,7 @@ fn usage_error(message: impl Display) -> ! {
 
 /// Reports a runtime failure and exits with status 1.
 fn fail(message: impl Display) -> ! {
+    startup_status::end_line();
     eprintln!("{message}");
     std::process::exit(1);
 }

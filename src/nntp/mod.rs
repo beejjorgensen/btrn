@@ -6,6 +6,7 @@ pub mod post;
 
 use crate::model::article::MessageId;
 use crate::persistence::newsrc::ArticleRange;
+pub use active::NamedActiveList;
 pub use capabilities::ServerCapabilities;
 pub use group::GroupSelection;
 pub use overview::{OverviewError, OverviewFormat, OverviewRows};
@@ -489,6 +490,42 @@ impl NntpSession {
         self.execute("LIST ACTIVE", true)
     }
 
+    /// The `LIST ACTIVE` rows of the named groups only, asked for with
+    /// comma-joined wildmat commands (see
+    /// [`active::plan_named_list_commands`]). Groups the server does not list
+    /// are absent; malformed row numbers count across all responses. A
+    /// non-`215` answer to any command is returned as
+    /// [`NamedActiveList::PatternRejected`] for the caller to handle.
+    pub fn list_active_groups(&mut self, names: &[&str]) -> Result<NamedActiveList, NntpError> {
+        let plan = active::plan_named_list_commands(names);
+        let mut list = active::ActiveGroupList {
+            groups: Vec::new(),
+            invalid_lines: Vec::new(),
+        };
+        let mut lines_seen = 0;
+        for command in &plan.commands {
+            let response = self.execute(command, true)?;
+            if response.status != 215 {
+                return Ok(NamedActiveList::PatternRejected {
+                    status: response.status,
+                });
+            }
+            let parsed = active::parse_active_groups(&response.data);
+            list.groups.extend(parsed.groups);
+            list.invalid_lines
+                .extend(parsed.invalid_lines.into_iter().map(|mut invalid| {
+                    invalid.line_number += lines_seen;
+                    invalid
+                }));
+            lines_seen += response.data.len();
+        }
+        active::retain_named_groups(&mut list, names);
+        Ok(NamedActiveList::Listed {
+            list,
+            unlistable: plan.unlistable,
+        })
+    }
+
     /// The `LIST ACTIVE` posting status of one group, or `None` when the
     /// server does not answer the single-group form or does not list it.
     pub fn group_posting_status(
@@ -880,6 +917,120 @@ mod tests {
                 .to_vec(),
             }
         );
+        server.join().unwrap();
+    }
+
+    fn group_names(list: &ActiveGroupList) -> Vec<&str> {
+        list.groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn lists_named_groups_in_batches_and_keeps_only_requested_rows() {
+        let long = "a".repeat(480);
+        let first_command = format!("LIST ACTIVE {long},misc.test");
+        let (address, server) = fake_server(move |mut stream| {
+            stream.write_all(b"200 server ready\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, &first_command);
+            stream
+                .write_all(
+                    format!(
+                        "215 list follows\r\n\
+                         misc.test 10 1 y\r\n\
+                         unasked.group 5 1 y\r\n\
+                         bad.row x 1 y\r\n\
+                         {long} 3 1 n\r\n\
+                         .\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            read_command(&mut reader, "LIST ACTIVE comp.lang.c");
+            stream
+                .write_all(b"215 list follows\r\nworse.row 1\r\n.\r\n")
+                .unwrap();
+        });
+
+        let long = "a".repeat(480);
+        let mut session = connect(address).unwrap();
+        let NamedActiveList::Listed { list, unlistable } = session
+            .list_active_groups(&[&long, "misc.test", "comp.lang.c", "bad*"])
+            .unwrap()
+        else {
+            panic!("expected a listing");
+        };
+        assert_eq!(group_names(&list), ["misc.test", long.as_str()]);
+        assert_eq!(
+            list.invalid_lines,
+            [
+                InvalidActiveLine {
+                    line_number: 3,
+                    reason: InvalidActiveLineReason::ArticleNumber,
+                },
+                InvalidActiveLine {
+                    line_number: 5,
+                    reason: InvalidActiveLineReason::FieldCount,
+                },
+            ]
+        );
+        assert_eq!(unlistable, ["bad*"]);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn named_group_listing_reports_a_rejected_pattern() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"200 server ready\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, "LIST ACTIVE misc.test");
+            stream.write_all(b"501 syntax error\r\n").unwrap();
+            // The session stays usable after the rejection.
+            read_command(&mut reader, "LIST ACTIVE");
+            stream
+                .write_all(b"215 list follows\r\nmisc.test 10 1 y\r\n.\r\n")
+                .unwrap();
+        });
+
+        let mut session = connect(address).unwrap();
+        assert_eq!(
+            session.list_active_groups(&["misc.test"]).unwrap(),
+            NamedActiveList::PatternRejected { status: 501 }
+        );
+        assert_eq!(session.list_active().unwrap().status, 215);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn named_group_listing_sends_nothing_without_listable_names() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"200 server ready\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            // The next command must be the caller's own, not a LIST ACTIVE.
+            read_command(&mut reader, "DATE");
+            stream.write_all(b"111 20260101000000\r\n").unwrap();
+        });
+
+        let mut session = connect(address).unwrap();
+        assert_eq!(
+            session.list_active_groups(&[]).unwrap(),
+            NamedActiveList::Listed {
+                list: ActiveGroupList {
+                    groups: Vec::new(),
+                    invalid_lines: Vec::new(),
+                },
+                unlistable: Vec::new(),
+            }
+        );
+        let NamedActiveList::Listed { unlistable, .. } =
+            session.list_active_groups(&["only?wild"]).unwrap()
+        else {
+            panic!("expected a listing");
+        };
+        assert_eq!(unlistable, ["only?wild"]);
+        assert_eq!(session.execute("DATE", false).unwrap().status, 111);
         server.join().unwrap();
     }
 

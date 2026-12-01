@@ -178,6 +178,15 @@ impl NewsrcState {
         self.entries.get(group)
     }
 
+    /// Names of the subscribed (`:`) groups, in name order.
+    pub fn subscribed_groups(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.subscribed)
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
     /// Marks `group` (matched exactly) subscribed, keeping its read ranges,
     /// or adds it with none. Returns whether anything changed; an already
     /// subscribed group is left alone.
@@ -494,6 +503,13 @@ mod tests {
             "temporary file should be removed after replacement failure"
         );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn subscribed_groups_skip_unsubscribed_entries() {
+        let newsrc = NewsrcState::parse("b.test: 1-3\na.test: \nc.test! 1\n").state;
+        assert_eq!(newsrc.subscribed_groups(), ["a.test", "b.test"]);
+        assert!(NewsrcState::default().subscribed_groups().is_empty());
     }
 
     #[test]

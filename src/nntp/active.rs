@@ -90,12 +90,182 @@ pub fn parse_active_groups(lines: &[Vec<u8>]) -> ActiveGroupList {
     }
 }
 
+/// The outcome of [`super::NntpSession::list_active_groups`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedActiveList {
+    /// The rows of the requested groups the server listed, and the requested
+    /// names that could not be asked for by pattern.
+    Listed {
+        list: ActiveGroupList,
+        unlistable: Vec<String>,
+    },
+    /// The server answered a `LIST ACTIVE <wildmat>` command with this
+    /// non-`215` status.
+    PatternRejected { status: u16 },
+}
+
+/// RFC 3977 section 3.1: a command line, CRLF included, is at most 512
+/// octets. Commands built from newsrc names stay within it even though our
+/// own line bound is larger.
+pub const MAX_STANDARD_COMMAND_BYTES: usize = 512;
+
+const LIST_ACTIVE_PREFIX: &str = "LIST ACTIVE ";
+
+/// `LIST ACTIVE` commands that ask for named groups only, and the names that
+/// cannot be asked for that way.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NamedListPlan {
+    pub commands: Vec<String>,
+    pub unlistable: Vec<String>,
+}
+
+/// Plans `LIST ACTIVE a,b,c` commands for `names`, in order. The argument is
+/// a wildmat, so a name is unlistable when a pattern cannot match exactly it:
+/// it is not a valid single argument, contains a wildmat special character,
+/// or is too long for one command on its own.
+pub fn plan_named_list_commands(names: &[&str]) -> NamedListPlan {
+    // "LIST ACTIVE " + names + CRLF.
+    let budget = MAX_STANDARD_COMMAND_BYTES - LIST_ACTIVE_PREFIX.len() - 2;
+    let mut plan = NamedListPlan::default();
+    let mut current = String::new();
+    for &name in names {
+        if !is_exact_wildmat(name) || name.len() > budget {
+            plan.unlistable.push(name.to_owned());
+            continue;
+        }
+        let separator = usize::from(!current.is_empty());
+        if current.len() + separator + name.len() > budget {
+            plan.commands.push(format!(
+                "{LIST_ACTIVE_PREFIX}{}",
+                std::mem::take(&mut current)
+            ));
+        }
+        if !current.is_empty() {
+            current.push(',');
+        }
+        current.push_str(name);
+    }
+    if !current.is_empty() {
+        plan.commands.push(format!("{LIST_ACTIVE_PREFIX}{current}"));
+    }
+    plan
+}
+
+/// Whether `name` as a wildmat matches only itself.
+fn is_exact_wildmat(name: &str) -> bool {
+    super::group::is_valid_group_argument(name)
+        && !name
+            .bytes()
+            .any(|byte| matches!(byte, b'*' | b'?' | b'[' | b']' | b'\\' | b'!' | b','))
+}
+
+/// Keeps only the first row for each name in `wanted`, so a server that
+/// ignores or widens the pattern still yields exactly the requested groups.
+pub fn retain_named_groups(list: &mut ActiveGroupList, wanted: &[&str]) {
+    let mut remaining: std::collections::BTreeSet<&str> = wanted.iter().copied().collect();
+    list.groups
+        .retain(|group| remaining.remove(group.name.as_str()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn line(value: &[u8]) -> Vec<u8> {
         value.to_vec()
+    }
+
+    #[test]
+    fn plans_no_commands_for_no_names() {
+        assert_eq!(plan_named_list_commands(&[]), NamedListPlan::default());
+    }
+
+    #[test]
+    fn joins_names_in_order_with_commas() {
+        assert_eq!(
+            plan_named_list_commands(&["comp.lang.c", "alt.test", "misc.test"]).commands,
+            ["LIST ACTIVE comp.lang.c,alt.test,misc.test"]
+        );
+    }
+
+    #[test]
+    fn batches_commands_at_the_standard_line_limit() {
+        // Each command line is "LIST ACTIVE " (12) + names + CRLF (2).
+        let budget = MAX_STANDARD_COMMAND_BYTES - 14;
+        let first = "a".repeat(budget - 2);
+        // `first,b` fills the budget exactly.
+        let plan = plan_named_list_commands(&[&first, "b", "c"]);
+        assert_eq!(
+            plan.commands,
+            [format!("LIST ACTIVE {first},b"), "LIST ACTIVE c".to_owned()]
+        );
+        assert_eq!(plan.commands[0].len() + 2, MAX_STANDARD_COMMAND_BYTES);
+
+        // One byte more starts a second command.
+        let first = "a".repeat(budget - 1);
+        let plan = plan_named_list_commands(&[&first, "b"]);
+        assert_eq!(
+            plan.commands,
+            [format!("LIST ACTIVE {first}"), "LIST ACTIVE b".to_owned()]
+        );
+        assert!(plan.unlistable.is_empty());
+    }
+
+    #[test]
+    fn reports_names_a_wildmat_cannot_match_exactly() {
+        let budget = MAX_STANDARD_COMMAND_BYTES - 14;
+        let longest = "x".repeat(budget);
+        let too_long = "y".repeat(budget + 1);
+        let plan = plan_named_list_commands(&[
+            "ok.one",
+            "star.*",
+            "q?",
+            "[set]",
+            "back\\slash",
+            "!negated",
+            "with space",
+            &too_long,
+            &longest,
+            "ok.two",
+        ]);
+        assert_eq!(
+            plan.commands,
+            [
+                "LIST ACTIVE ok.one".to_owned(),
+                format!("LIST ACTIVE {longest}"),
+                "LIST ACTIVE ok.two".to_owned(),
+            ]
+        );
+        assert_eq!(
+            plan.unlistable,
+            [
+                "star.*",
+                "q?",
+                "[set]",
+                "back\\slash",
+                "!negated",
+                "with space",
+                &too_long
+            ]
+        );
+    }
+
+    #[test]
+    fn retains_only_the_first_row_of_each_wanted_group() {
+        let mut list = parse_active_groups(&[
+            line(b"extra.group 9 1 y"),
+            line(b"wanted.one 10 1 y"),
+            line(b"wanted.two 20 5 n"),
+            line(b"wanted.one 99 1 y"),
+        ]);
+        retain_named_groups(&mut list, &["wanted.two", "wanted.one", "missing"]);
+        let names: Vec<_> = list
+            .groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect();
+        assert_eq!(names, ["wanted.one", "wanted.two"]);
+        assert_eq!(list.groups[0].last_article, 10);
     }
 
     #[test]
