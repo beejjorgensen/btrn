@@ -48,7 +48,8 @@ Interactive layouts and keys, including the multi-group reading run and `q`
 and `Esc` on each screen, are specified only in [screens.md](./screens.md).
 
 The headless group-selector model is derived from `LIST ACTIVE` results and
-`NewsrcState`. It sorts groups by name, distinguishes subscribed,
+`NewsrcState`. It lists groups by name, and `GroupSelector::sort` puts them
+in the newsgroup selector's display order. It distinguishes subscribed,
 unsubscribed, and untracked groups, and keeps temporary read-selection marks
 separate from persisted subscription state. Cursor movement clamps at either
 end, and marked group names are returned in display order. It does not perform

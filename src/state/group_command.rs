@@ -80,7 +80,6 @@ mod tests {
     use super::*;
     use crate::nntp::active::{ActiveGroup, PostingStatus};
     use crate::persistence::newsrc::{NewsrcEntry, NewsrcState};
-    use std::collections::BTreeMap;
 
     #[test]
     fn only_listing_needs_the_full_group_list() {
@@ -110,20 +109,18 @@ mod tests {
                 posting_status: PostingStatus::Allowed,
             })
             .collect::<Vec<_>>();
-        let newsrc = NewsrcState {
-            entries: newsrc
-                .iter()
-                .map(|(name, subscribed)| {
-                    (
-                        (*name).to_owned(),
-                        NewsrcEntry {
-                            subscribed: *subscribed,
-                            read_ranges: Vec::new(),
-                        },
-                    )
-                })
-                .collect::<BTreeMap<_, _>>(),
-        };
+        let newsrc = newsrc
+            .iter()
+            .map(|(name, subscribed)| {
+                (
+                    (*name).to_owned(),
+                    NewsrcEntry {
+                        subscribed: *subscribed,
+                        read_ranges: Vec::new(),
+                    },
+                )
+            })
+            .collect::<NewsrcState>();
         GroupSelector::from_groups(&groups, &newsrc)
     }
 

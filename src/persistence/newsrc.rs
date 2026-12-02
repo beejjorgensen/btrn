@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -18,9 +18,26 @@ pub struct NewsrcEntry {
     pub read_ranges: Vec<ArticleRange>,
 }
 
+/// The newsrc groups in file order. Saving writes them back in that order;
+/// a group added later goes at the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewsrcState {
-    pub entries: BTreeMap<String, NewsrcEntry>,
+    groups: Vec<(String, NewsrcEntry)>,
+    /// Position of each group in `groups`.
+    index: HashMap<String, usize>,
+}
+
+impl FromIterator<(String, NewsrcEntry)> for NewsrcState {
+    /// Builds a newsrc in iteration order. A repeated name replaces the
+    /// earlier entry and keeps its position.
+    fn from_iter<I: IntoIterator<Item = (String, NewsrcEntry)>>(iter: I) -> Self {
+        let mut state = Self::default();
+        for (name, entry) in iter {
+            let subscribed = entry.subscribed;
+            *state.entry_or_insert(&name, subscribed) = entry;
+        }
+        state
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +101,7 @@ impl NewsrcState {
                 }
             }
             let subscribed = marker == ':';
-            match state.entries.get_mut(name) {
+            match state.entry_mut(name) {
                 // A repeated group keeps everything either line recorded:
                 // the union of the read ranges, and a subscription if
                 // either line has one.
@@ -98,13 +115,7 @@ impl NewsrcState {
                     entry.read_ranges = normalize_ranges(ranges);
                 }
                 None => {
-                    state.entries.insert(
-                        name.to_owned(),
-                        NewsrcEntry {
-                            subscribed,
-                            read_ranges: normalize_ranges(ranges),
-                        },
-                    );
+                    state.entry_or_insert(name, subscribed).read_ranges = normalize_ranges(ranges);
                 }
             }
         }
@@ -114,7 +125,7 @@ impl NewsrcState {
 
     pub fn serialize(&self) -> String {
         let mut output = String::new();
-        for (name, entry) in &self.entries {
+        for (name, entry) in self.iter() {
             output.push_str(name);
             output.push(if entry.subscribed { ':' } else { '!' });
             output.push(' ');
@@ -175,36 +186,73 @@ impl NewsrcState {
     }
 
     pub fn entry(&self, group: &str) -> Option<&NewsrcEntry> {
-        self.entries.get(group)
+        self.position(group)
+            .map(|position| &self.groups[position].1)
     }
 
-    /// Names of the subscribed (`:`) groups, in name order.
-    pub fn subscribed_groups(&self) -> Vec<&str> {
-        self.entries
+    pub fn entry_mut(&mut self, group: &str) -> Option<&mut NewsrcEntry> {
+        self.position(group)
+            .map(|position| &mut self.groups[position].1)
+    }
+
+    /// Where `group` is in file order, if the newsrc has it.
+    pub fn position(&self, group: &str) -> Option<usize> {
+        self.index.get(group).copied()
+    }
+
+    /// The groups and their entries in file order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &NewsrcEntry)> {
+        self.groups
             .iter()
+            .map(|(name, entry)| (name.as_str(), entry))
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// The entry for `group`, first appending it at the end with no read
+    /// ranges and the given marker if it is missing. An existing entry is
+    /// returned unchanged.
+    pub fn entry_or_insert(&mut self, group: &str, subscribed: bool) -> &mut NewsrcEntry {
+        let position = match self.position(group) {
+            Some(position) => position,
+            None => {
+                self.groups.push((
+                    group.to_owned(),
+                    NewsrcEntry {
+                        subscribed,
+                        read_ranges: Vec::new(),
+                    },
+                ));
+                self.index.insert(group.to_owned(), self.groups.len() - 1);
+                self.groups.len() - 1
+            }
+        };
+        &mut self.groups[position].1
+    }
+
+    /// Names of the subscribed (`:`) groups, in file order.
+    pub fn subscribed_groups(&self) -> Vec<&str> {
+        self.iter()
             .filter(|(_, entry)| entry.subscribed)
-            .map(|(name, _)| name.as_str())
+            .map(|(name, _)| name)
             .collect()
     }
 
-    /// Marks `group` (matched exactly) subscribed, keeping its read ranges,
-    /// or adds it with none. Returns whether anything changed; an already
-    /// subscribed group is left alone.
+    /// Marks `group` (matched exactly) subscribed, keeping its read ranges
+    /// and position, or appends it with none. Returns whether anything
+    /// changed; an already subscribed group is left alone.
     pub fn subscribe(&mut self, group: &str) -> bool {
-        match self.entries.get_mut(group) {
+        match self.entry_mut(group) {
             Some(entry) if entry.subscribed => false,
             Some(entry) => {
                 entry.subscribed = true;
                 true
             }
             None => {
-                self.entries.insert(
-                    group.to_owned(),
-                    NewsrcEntry {
-                        subscribed: true,
-                        read_ranges: Vec::new(),
-                    },
-                );
+                self.entry_or_insert(group, true);
                 true
             }
         }
@@ -508,7 +556,7 @@ mod tests {
     #[test]
     fn subscribed_groups_skip_unsubscribed_entries() {
         let newsrc = NewsrcState::parse("b.test: 1-3\na.test: \nc.test! 1\n").state;
-        assert_eq!(newsrc.subscribed_groups(), ["a.test", "b.test"]);
+        assert_eq!(newsrc.subscribed_groups(), ["b.test", "a.test"]);
         assert!(NewsrcState::default().subscribed_groups().is_empty());
     }
 
@@ -519,7 +567,7 @@ mod tests {
         assert!(state.subscribe("new.news"));
         assert_eq!(
             state.serialize(),
-            "example.news: 1-3,8\nnew.news: \nother.news: 5\n"
+            "example.news: 1-3,8\nother.news: 5\nnew.news: \n"
         );
     }
 
@@ -538,7 +586,7 @@ mod tests {
         assert!(state.subscribe("example.news"));
         assert_eq!(
             state.serialize(),
-            "Example.News! 2\nexample! 3\nexample.news: \nexample.news.extra! 1\n"
+            "example.news.extra! 1\nExample.News! 2\nexample! 3\nexample.news: \n"
         );
     }
 
@@ -675,8 +723,46 @@ mod tests {
     fn serializes_and_round_trips_normalized_state() {
         let parsed = NewsrcState::parse("z.group! 9,1-3,2\na.group: \n");
         let text = parsed.state.serialize();
-        assert_eq!(text, "a.group: \nz.group! 1-3,9\n");
+        assert_eq!(text, "z.group! 1-3,9\na.group: \n");
         assert_eq!(NewsrcState::parse(&text).state, parsed.state);
+    }
+
+    #[test]
+    fn keeps_file_order_through_changes_and_appends_new_groups() {
+        let mut state =
+            NewsrcState::parse("zeta.test: 1\nalpha.test! 2\nmid.test: \nalpha.test: 4\n").state;
+        assert_eq!(state.position("zeta.test"), Some(0));
+        assert_eq!(state.position("alpha.test"), Some(1));
+        assert_eq!(state.position("mid.test"), Some(2));
+        assert_eq!(state.position("missing.test"), None);
+
+        state.entry_mut("mid.test").unwrap().read_ranges = vec![ArticleRange { first: 1, last: 5 }];
+        assert!(state.subscribe("beta.test"));
+        state.entry_or_insert("aaa.test", false).read_ranges =
+            vec![ArticleRange { first: 3, last: 3 }];
+        assert_eq!(
+            state.serialize(),
+            "zeta.test: 1\nalpha.test: 2,4\nmid.test: 1-5\nbeta.test: \naaa.test! 3\n"
+        );
+        assert_eq!(NewsrcState::parse(&state.serialize()).state, state);
+    }
+
+    #[test]
+    fn collecting_entries_keeps_their_order() {
+        let entry = |subscribed| NewsrcEntry {
+            subscribed,
+            read_ranges: Vec::new(),
+        };
+        let state: NewsrcState = [
+            ("b.test".to_owned(), entry(true)),
+            ("a.test".to_owned(), entry(false)),
+            ("b.test".to_owned(), entry(false)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(state.serialize(), "b.test! \na.test! \n");
+        assert!(!state.is_empty());
+        assert!(NewsrcState::default().is_empty());
     }
 
     #[test]
@@ -863,10 +949,10 @@ mod tests {
     fn caught_up_group_serializes_as_one_range() {
         let mut state = NewsrcState::parse("comp.test: 1-3,7,10-20\nalt.test! 5\n").state;
         for (group, last_article) in [("comp.test", 42), ("alt.test", 9)] {
-            let entry = state.entries.get_mut(group).unwrap();
+            let entry = state.entry_mut(group).unwrap();
             entry.read_ranges = caught_up_ranges(&entry.read_ranges, last_article);
         }
-        assert_eq!(state.serialize(), "alt.test! 1-9\ncomp.test: 1-42\n");
+        assert_eq!(state.serialize(), "comp.test: 1-42\nalt.test! 1-9\n");
     }
 
     #[test]

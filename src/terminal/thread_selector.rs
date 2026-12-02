@@ -640,13 +640,13 @@ mod tests {
 
     #[test]
     fn thread_selector_uses_digits_after_available_letters() {
-        let data = session_with_threads(36);
+        let data = session_with_threads(58);
         let threads = unread_threads(&data);
-        let pages = thread_pages(&threads, &data, 50);
+        let pages = thread_pages(&threads, &data, 70);
 
-        // `c`, `j`, and `q` are commands, leaving 33 letters per page.
+        // `c q J N O P R` are commands, leaving 55 letters per page.
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].entries.len(), 33);
+        assert_eq!(pages[0].entries.len(), 55);
         assert_eq!(pages[1].entries.len(), 3);
         let letters: Vec<Option<char>> = pages
             .iter()
@@ -656,16 +656,19 @@ mod tests {
                     .map(|entry| assigned_thread_letter(page, &threads, entry.index))
             })
             .collect();
-        assert_eq!(letters.len(), 36);
+        assert_eq!(letters.len(), 58);
         assert!(letters.iter().all(Option::is_some));
-        for command in ['c', 'j', 'q'] {
+        for command in ['c', 'q', 'J', 'N', 'O', 'P', 'R'] {
             assert!(!letters.contains(&Some(command)), "{command}");
         }
         assert_eq!(assigned_thread_letter(&pages[0], &threads, 2), Some('d'));
-        assert_eq!(assigned_thread_letter(&pages[0], &threads, 8), Some('k'));
-        assert_eq!(assigned_thread_letter(&pages[0], &threads, 32), Some('9'));
-        assert_eq!(assigned_thread_letter(&pages[1], &threads, 33), Some('a'));
-        assert_eq!(assigned_thread_letter(&pages[1], &threads, 35), Some('d'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 8), Some('j'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 9), Some('k'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 33), Some('9'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 34), Some('A'));
+        assert_eq!(assigned_thread_letter(&pages[0], &threads, 54), Some('Z'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 55), Some('a'));
+        assert_eq!(assigned_thread_letter(&pages[1], &threads, 57), Some('d'));
     }
 
     #[test]

@@ -8,9 +8,7 @@ pub mod thread_list;
 
 use crate::model::article::{ArticleMetadata, ArticleMetadataIssue, MessageId};
 use crate::nntp::overview::{OverviewArticle, OverviewRows};
-use crate::persistence::newsrc::{
-    caught_up_ranges, normalize_ranges, ArticleRange, NewsrcEntry, NewsrcState,
-};
+use crate::persistence::newsrc::{caught_up_ranges, normalize_ranges, ArticleRange, NewsrcState};
 use crate::thread::{build_threads, ThreadArticle, ThreadRef, ThreadTree};
 use std::collections::BTreeMap;
 
@@ -131,14 +129,7 @@ impl SessionState {
         if article_number == 0 {
             return Err(StateError::InvalidArticleNumber);
         }
-        let entry = self
-            .newsrc
-            .entries
-            .entry(group.to_owned())
-            .or_insert_with(|| NewsrcEntry {
-                subscribed: false,
-                read_ranges: Vec::new(),
-            });
+        let entry = self.newsrc.entry_or_insert(group, false);
         entry.read_ranges.push(ArticleRange {
             first: article_number,
             last: article_number,
@@ -202,14 +193,7 @@ impl SessionState {
         if last_article == 0 {
             return Ok(());
         }
-        let entry = self
-            .newsrc
-            .entries
-            .entry(group.to_owned())
-            .or_insert_with(|| NewsrcEntry {
-                subscribed: false,
-                read_ranges: Vec::new(),
-            });
+        let entry = self.newsrc.entry_or_insert(group, false);
         entry.read_ranges = caught_up_ranges(&entry.read_ranges, last_article);
         Ok(())
     }
@@ -276,6 +260,7 @@ fn overview_metadata(article: OverviewArticle) -> LoadedArticle {
 mod tests {
     use super::*;
     use crate::nntp::overview::{InvalidOverviewRow, OverviewRows};
+    use crate::persistence::newsrc::NewsrcEntry;
 
     fn metadata(id: &str, references: &[&str]) -> ArticleMetadata {
         ArticleMetadata {
@@ -486,13 +471,10 @@ mod tests {
     #[test]
     fn marking_read_updates_only_that_groups_normalized_ranges() {
         let mut state = SessionState::default();
-        state.newsrc.entries.insert(
-            "comp.test".to_owned(),
-            NewsrcEntry {
-                subscribed: true,
-                read_ranges: Vec::new(),
-            },
-        );
+        *state.newsrc.entry_or_insert("comp.test", false) = NewsrcEntry {
+            subscribed: true,
+            read_ranges: Vec::new(),
+        };
         state
             .mark_article_read("comp.test", 8)
             .and_then(|()| state.mark_article_read("comp.test", 7))
@@ -598,7 +580,7 @@ mod tests {
             state.mark_article_read("comp.test", 0),
             Err(StateError::InvalidArticleNumber)
         );
-        assert!(state.newsrc.entries.is_empty());
+        assert!(state.newsrc.is_empty());
         assert!(state.groups.is_empty());
     }
 }

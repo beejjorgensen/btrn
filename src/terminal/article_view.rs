@@ -549,7 +549,7 @@ mod tests {
                 Err(PresentArticleError::Render(_))
             ));
             assert!(!state.is_read("comp.test", 9));
-            assert!(state.newsrc.entries.is_empty());
+            assert!(state.newsrc.is_empty());
         }
     }
 

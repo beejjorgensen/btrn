@@ -56,15 +56,15 @@ Selectors can have multiple pages. The footer indicates the current page:
 The selector assigns letters to the visible items on the current page. Letters
 used by commands are skipped. Typing an item's letter toggles its mark.
 
-Row letters are lowercase letters and digits, and they match
-case-sensitively: an uppercase letter never selects a row, so uppercase keys
-such as `J`, `N`, and `P` are free for commands. `c` and `q` are commands, and
-`j` is skipped so a mistyped `J` never toggles a row. Neither selector assigns
-those three, and a page holds at most the 33 remaining letters and digits
+Row letters are given out in the order lowercase `a`-`z`, digits `0`-`9`,
+then uppercase `A`-`Z`, and they match case-sensitively, so `c` and `C` are
+different keys. Letters that are commands on either selector are skipped:
+`c`, `q`, `J`, `N`, `P`, `O`, and `R`. Their other-case forms, such as `j`,
+remain row letters. A page holds at most the 55 remaining letters and digits
 (`selection_letter` and `SELECTION_LETTER_COUNT` in `src/terminal/selector.rs`).
-The newsgroup selector has no `c` or `J` command but skips those letters too,
-so both selectors letter their rows the same way: `a`, `b`, `d`, ..., `i`,
-`k`, and so on.
+Each selector skips the other's command letters too, so both letter their
+rows the same way: `a`, `b`, `d`, ..., `i`, `j`, `k`, ..., `9`, `A`, `B`, `C`,
+..., `I`, `K`, `L`, `M`, `Q`, `S`, and so on.
 
 ### Selector Cursor — Implemented
 
@@ -132,9 +132,9 @@ mark is cleared as soon as the group is entered, so after a reading run that
 ended early (`q`), only the groups not yet entered are still marked. A marked
 group that drops out of the list (no unread articles) loses its mark.
 
-Letters a-z and digits 0-9 can be used to represent newsgroups. Except that any
-letters or digits that are otherwise used to control the newsgroup selector UI
-will not be included.
+Letters a-z, digits 0-9, and letters A-Z can be used to represent newsgroups,
+in that order. Except that any letters or digits that are otherwise used to
+control the newsgroup selector UI will not be included.
 
 Newsgroups that have no unread threads should not appear in the newsgroup
 selector. (Future improvement to keep in mind: a key to toggle
@@ -169,8 +169,56 @@ Keys:
 * Return: if any groups are marked, start reading them immediately in display
   order from any page; if none are marked, do nothing.
 * `\`: open the [command prompt](#newsgroup-selector-command-prompt--implemented)
+* `O`: ask for a new [display order](#newsgroup-selector-order--implemented)
+* `R`: reverse the current [display order](#newsgroup-selector-order--implemented)
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
+
+## Newsgroup Selector Order — Implemented
+
+The newsgroup selector shows its groups in one of three orders, each of which
+can be reversed. Ordering changes only the display; the newsrc keeps its own
+order on disk (see [NewsrcState](./persistence.md#newsrcstate--implemented)).
+The order is a `GroupOrder` and is applied by `GroupSelector::sort` in
+`src/state/group_selector.rs`.
+
+| Order | Groups are shown | Prompt name |
+| --- | --- | --- |
+| Natural | in the order they appear in the newsrc | `natural order` |
+| Subject | by group name, ascending byte-wise | `subject order` |
+| Count | by unread count, ascending | `count order` |
+
+Groups with equal sort values keep their natural order. A reversed order
+flips the whole list, ties included, and its prompt name gains a `reverse `
+prefix, as in `reverse count order`. The `-- Select a newsgroup (...) --`
+prompt always names the current order.
+
+The starting order comes from the
+[`newsgroup_sort_order` and `newsgroup_sort_direction`](./persistence.md#config--in-progress)
+config keys. The order lasts for the whole session, across returns from
+reading. Marks stay with their groups when the order changes. The cursor
+returns to the first row of the first page. Space and Return read groups in
+the order shown.
+
+`O` replaces the selector prompt, on the same row, with:
+
+```
+Order by Newsrc, Group name, or Count? [ngc]
+```
+
+* `n`: natural order.
+* `g`: subject order.
+* `c`: count order.
+* `Esc`: return to the selector prompt with the order unchanged.
+* Ctrl-C quits. Other keys are ignored and the question stays.
+
+`n`, `g`, and `c` always choose the forward direction, even if the order was
+reversed, then redraw the selector with its usual prompt.
+
+`R` on the newsgroup selector reverses the current order and redraws.
+
+`O` and `R` work only on the newsgroup selector; on the thread selector they
+do nothing.
 
 ## Newsgroup Selector Command Prompt — Implemented
 

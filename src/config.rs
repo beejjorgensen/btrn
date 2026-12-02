@@ -1,3 +1,4 @@
+use crate::state::group_selector::{GroupSortKey, SortDirection};
 use serde::Deserialize;
 use std::num::{NonZeroU16, NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
@@ -25,6 +26,9 @@ pub struct Config {
     /// Read articles whose overview rows are also loaded for thread context.
     pub context_overview_limit: usize,
     pub overview_chunk_size: usize,
+    /// The newsgroup selector's order when the program starts.
+    pub newsgroup_sort_order: GroupSortKey,
+    pub newsgroup_sort_direction: SortDirection,
 }
 
 pub struct Credentials {
@@ -94,7 +98,7 @@ fn on_line(line_number: Option<usize>) -> String {
 }
 
 /// Top-level keys accepted in `config.toml`; must match `ConfigFile`.
-const KNOWN_KEYS: [&str; 15] = [
+const KNOWN_KEYS: [&str; 17] = [
     "server",
     "port",
     "use_tls",
@@ -110,7 +114,45 @@ const KNOWN_KEYS: [&str; 15] = [
     "display_name",
     "display_email",
     "organization",
+    "newsgroup_sort_order",
+    "newsgroup_sort_direction",
 ];
+
+/// `newsgroup_sort_order` as written in `config.toml`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SortOrderValue {
+    Natural,
+    Subject,
+    Count,
+}
+
+impl From<SortOrderValue> for GroupSortKey {
+    fn from(value: SortOrderValue) -> Self {
+        match value {
+            SortOrderValue::Natural => Self::Natural,
+            SortOrderValue::Subject => Self::Subject,
+            SortOrderValue::Count => Self::Count,
+        }
+    }
+}
+
+/// `newsgroup_sort_direction` as written in `config.toml`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SortDirectionValue {
+    Forward,
+    Reverse,
+}
+
+impl From<SortDirectionValue> for SortDirection {
+    fn from(value: SortDirectionValue) -> Self {
+        match value {
+            SortDirectionValue::Forward => Self::Forward,
+            SortDirectionValue::Reverse => Self::Reverse,
+        }
+    }
+}
 
 /// A command given either as one string, split on whitespace, or as an
 /// array of program and arguments used as given.
@@ -168,6 +210,8 @@ struct ConfigFile {
     display_name: Option<String>,
     display_email: Option<String>,
     organization: Option<String>,
+    newsgroup_sort_order: Option<SortOrderValue>,
+    newsgroup_sort_direction: Option<SortDirectionValue>,
 }
 
 /// Classifies a `toml` error by category and line only. The crate's own
@@ -252,6 +296,8 @@ impl Config {
             initial_overview_limit: 10_000,
             context_overview_limit: 500,
             overview_chunk_size: 1_000,
+            newsgroup_sort_order: GroupSortKey::Natural,
+            newsgroup_sort_direction: SortDirection::Forward,
         }
     }
 
@@ -302,6 +348,12 @@ impl Config {
         }
         if let Some(size) = file.overview_chunk_size {
             self.overview_chunk_size = size.get();
+        }
+        if let Some(order) = file.newsgroup_sort_order {
+            self.newsgroup_sort_order = order.into();
+        }
+        if let Some(direction) = file.newsgroup_sort_direction {
+            self.newsgroup_sort_direction = direction.into();
         }
         Ok(())
     }
@@ -369,6 +421,8 @@ mod tests {
         assert_eq!(config.initial_overview_limit, 10_000);
         assert_eq!(config.context_overview_limit, 500);
         assert_eq!(config.overview_chunk_size, 1_000);
+        assert_eq!(config.newsgroup_sort_order, GroupSortKey::Natural);
+        assert_eq!(config.newsgroup_sort_direction, SortDirection::Forward);
         assert_eq!(config.newsrc_path, PathBuf::from("/tmp/btrn-config/newsrc"));
     }
 
@@ -664,6 +718,41 @@ mod tests {
             config.resolve_credentials().unwrap().unwrap().password,
             "secret"
         );
+    }
+
+    #[test]
+    fn parses_newsgroup_sort_keys() {
+        for (value, key) in [
+            ("natural", GroupSortKey::Natural),
+            ("subject", GroupSortKey::Subject),
+            ("count", GroupSortKey::Count),
+        ] {
+            let config = apply(&format!("newsgroup_sort_order = \"{value}\"")).unwrap();
+            assert_eq!(config.newsgroup_sort_order, key, "{value}");
+        }
+        for (value, direction) in [
+            ("forward", SortDirection::Forward),
+            ("reverse", SortDirection::Reverse),
+        ] {
+            let config = apply(&format!("newsgroup_sort_direction = \"{value}\"")).unwrap();
+            assert_eq!(config.newsgroup_sort_direction, direction, "{value}");
+        }
+        for input in [
+            "server = \"news\"\nnewsgroup_sort_order = \"Count\"",
+            "server = \"news\"\nnewsgroup_sort_order = \"name\"",
+            "server = \"news\"\nnewsgroup_sort_direction = \"backward\"",
+            "server = \"news\"\nnewsgroup_sort_direction = 1",
+        ] {
+            assert!(
+                matches!(
+                    apply(input),
+                    Err(ConfigError::InvalidValue {
+                        line_number: Some(2)
+                    })
+                ),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]

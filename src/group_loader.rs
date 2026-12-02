@@ -199,13 +199,10 @@ mod tests {
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         let mut state = SessionState::default();
-        state.newsrc.entries.insert(
-            "comp.test".to_owned(),
-            NewsrcEntry {
-                subscribed: true,
-                read_ranges: vec![ArticleRange { first: 1, last: 2 }],
-            },
-        );
+        *state.newsrc.entry_or_insert("comp.test", false) = NewsrcEntry {
+            subscribed: true,
+            read_ranges: vec![ArticleRange { first: 1, last: 2 }],
+        };
 
         let mut progress = Vec::new();
         let loaded = load_group_threads_with_progress(
@@ -319,13 +316,10 @@ mod tests {
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         let mut state = SessionState::default();
-        state.newsrc.entries.insert(
-            "comp.test".to_owned(),
-            NewsrcEntry {
-                subscribed: true,
-                read_ranges: vec![ArticleRange { first: 1, last: 2 }],
-            },
-        );
+        *state.newsrc.entry_or_insert("comp.test", false) = NewsrcEntry {
+            subscribed: true,
+            read_ranges: vec![ArticleRange { first: 1, last: 2 }],
+        };
 
         let loaded = load_group_threads(
             &mut nntp,
@@ -418,13 +412,10 @@ mod tests {
             first: number,
             last: number,
         });
-        state.newsrc.entries.insert(
-            "comp.test".to_owned(),
-            NewsrcEntry {
-                subscribed: true,
-                read_ranges: read.to_vec(),
-            },
-        );
+        *state.newsrc.entry_or_insert("comp.test", false) = NewsrcEntry {
+            subscribed: true,
+            read_ranges: read.to_vec(),
+        };
 
         let mut progress = Vec::new();
         let loaded = load_group_threads_with_progress(
@@ -532,7 +523,7 @@ mod tests {
             "{error:?}"
         );
         assert!(state.groups.is_empty());
-        assert!(state.newsrc.entries.is_empty());
+        assert!(state.newsrc.is_empty());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use nntp::active::{parse_active_groups, ActiveGroupList};
 use nntp::{GroupSelection, NamedActiveList, NntpSession};
 use persistence::newsrc::NewsrcState;
 use posting::PostingSettings;
+use state::group_selector::GroupOrder;
 use state::reading_run::ReadingRun;
 use state::SessionState;
 use std::collections::BTreeSet;
@@ -366,6 +367,12 @@ fn run_group_selector(
     // Newsgroup-selector marks, kept between visits; a group's mark is
     // cleared when it is entered.
     let mut group_marks = BTreeSet::new();
+    // The newsgroup selector's order, kept between visits; it starts from
+    // the config.
+    let mut group_order = GroupOrder {
+        key: config.newsgroup_sort_order,
+        direction: config.newsgroup_sort_direction,
+    };
     'run: loop {
         let selected_groups = match terminal::group_selector::run_interactive_in_session(
             &subscribed,
@@ -377,6 +384,7 @@ fn run_group_selector(
             },
             &state.newsrc,
             &mut group_marks,
+            &mut group_order,
             &mut terminal_session,
         ) {
             Ok(GroupSelectorExit::Read(selected_groups)) => selected_groups,

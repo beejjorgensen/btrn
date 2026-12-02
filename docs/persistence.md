@@ -31,6 +31,12 @@ Status labels are defined in the [documentation index](./README.md).
   for example `"user@example.com"`.
 * `organization`: optional `Organization:` value when posting, for
   example `"Yoyodyne Industries"`.
+* `newsgroup_sort_order`: the newsgroup selector's starting
+  [order](./screens.md#newsgroup-selector-order--implemented): `"natural"`
+  (newsrc order), `"subject"` (group name), or `"count"` (unread count).
+  Default: `"natural"`.
+* `newsgroup_sort_direction`: `"forward"` or `"reverse"`, applied to
+  `newsgroup_sort_order`. Default: `"forward"`.
 
 How missing `display_name` or `display_email` values affect the `From:`
 line is specified in [posting.md](./posting.md).
@@ -89,7 +95,9 @@ spaces. Do not launch either through the shell.
 
 `NewsrcState` is the persistent cross-session state for subscription and read-article information.
 
-* `entries`: newsrc entries keyed by canonical group name.
+* entries: one per group, keyed by canonical group name and kept in the
+  order the groups appear in the file (`NewsrcState::iter`,
+  `NewsrcState::position`).
 * `subscribed`: whether the entry is subscribed.
 * `read_ranges`: normalized, non-overlapping ranges of server article numbers.
 
@@ -97,7 +105,12 @@ Newsrc parsing must distinguish a missing entry, a subscribed entry, and an unsu
 
 A group listed on more than one line keeps the union of all its lines' read
 ranges, and is subscribed if any of its lines uses `:`. Each repeated line is
-reported as a `NewsrcIssue`, and the next save writes the group once.
+reported as a `NewsrcIssue`, and the next save writes the group once, at the
+position of its first line.
+
+Saving must keep the groups in their file order. A group that is not yet in
+the newsrc, whether subscribed or marked read, is added at the end. Display
+order is chosen separately by the newsgroup selector.
 
 Updates should be based on server article numbers, but article numbers from different groups must be stored separately. Writes to disk should use a same-directory temporary file, flush it, and atomically replace the destination. Persist only subscription markers and read ranges; article metadata and bodies must never be serialized. Preserve comments or formatting only if a round-trip-preserving parser is added.
 
@@ -138,7 +151,8 @@ example.news: 1-n
 `NewsrcState::subscribe` marks a group subscribed, matching its name exactly
 and case-sensitively:
 
-* a group with no entry gets a new `group: ` entry with no read ranges;
+* a group with no entry gets a new `group: ` entry with no read ranges,
+  added at the end;
 * a `group!` entry becomes `group:`, keeping its read ranges;
 * a `group:` entry is unchanged.
 
@@ -146,5 +160,5 @@ and case-sensitively:
 changed, saves it with `write_atomic`, which creates a missing newsrc and its
 directory. The in-memory state is replaced only after the write succeeds. An
 already subscribed group causes no write at all. Like every save, the write
-regenerates the whole file from `NewsrcState`: entries sorted by name,
+regenerates the whole file from `NewsrcState`: entries in file order,
 normalized ranges, and no comments or malformed lines.

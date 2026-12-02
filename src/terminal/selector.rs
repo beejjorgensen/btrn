@@ -5,18 +5,20 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::QueueableCommand;
 use std::io::{self, Write};
 
-/// Lowercase keys that are commands on a selector screen and are therefore
-/// never given to a row: `c` catches up and `q` quits. `j` is skipped too so
-/// a mistyped `J` (junk, thread selector) never toggles a row. Row letters are
-/// lowercase and match exactly, so uppercase keys such as `J`, `N`, and `P`
-/// stay free for commands.
-const COMMAND_LETTERS: [char; 3] = ['c', 'j', 'q'];
+/// Letters that are commands on either selector screen and are therefore
+/// never given to a row: `c` catches up, `q` quits, `J` junks, `N` and `P`
+/// move between groups, `O` picks the newsgroup order, and `R` reverses it.
+/// Matching is case-sensitive, so the lowercase forms stay row letters. Both selectors
+/// share one letter set, so a command on one is skipped on the other.
+const COMMAND_LETTERS: [char; 7] = ['c', 'q', 'J', 'N', 'O', 'P', 'R'];
 
 /// How many rows one selector page can letter; pages hold at most this many.
-pub(crate) const SELECTION_LETTER_COUNT: usize = 33;
+pub(crate) const SELECTION_LETTER_COUNT: usize = 55;
 
+/// Row letters in the order rows get them: lowercase letters, then digits,
+/// then uppercase letters, less the command letters.
 fn selection_letters() -> impl Iterator<Item = char> {
-    "abcdefghijklmnopqrstuvwxyz0123456789"
+    "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         .chars()
         .filter(|character| !COMMAND_LETTERS.contains(character))
 }
@@ -25,14 +27,14 @@ pub(crate) fn selection_letter(index: usize) -> Option<char> {
     selection_letters().nth(index)
 }
 
-/// Whether `letter` can select a row: a lowercase letter or digit that is not
-/// a selector command key. Matching is case-sensitive.
+/// Whether `letter` can select a row: an ASCII letter or digit that is not a
+/// selector command key. Matching is case-sensitive.
 pub(crate) fn is_selection_letter(letter: char) -> bool {
-    (letter.is_ascii_lowercase() || letter.is_ascii_digit()) && !COMMAND_LETTERS.contains(&letter)
+    letter.is_ascii_alphanumeric() && !COMMAND_LETTERS.contains(&letter)
 }
 
 /// The slot of the row `letter` selects on a page: the inverse of
-/// [`selection_letter`]. Uppercase letters select nothing.
+/// [`selection_letter`].
 pub(crate) fn letter_slot(letter: char) -> Option<usize> {
     selection_letters().position(|candidate| candidate == letter)
 }
@@ -154,31 +156,41 @@ mod tests {
         assert_eq!(selection_letter(1), Some('b'));
         assert_eq!(selection_letter(2), Some('d'));
         assert_eq!(selection_letter(7), Some('i'));
-        assert_eq!(selection_letter(8), Some('k'));
-        assert_eq!(selection_letter(14), Some('r'));
-        assert_eq!(selection_letter(22), Some('z'));
-        assert_eq!(selection_letter(23), Some('0'));
-        assert_eq!(selection_letter(32), Some('9'));
-        assert_eq!(selection_letter(33), None);
+        assert_eq!(selection_letter(8), Some('j'));
+        assert_eq!(selection_letter(9), Some('k'));
+        assert_eq!(selection_letter(15), Some('r'));
+        assert_eq!(selection_letter(23), Some('z'));
+        assert_eq!(selection_letter(24), Some('0'));
+        assert_eq!(selection_letter(33), Some('9'));
+        assert_eq!(selection_letter(34), Some('A'));
+        assert_eq!(selection_letter(42), Some('I'));
+        assert_eq!(selection_letter(43), Some('K'));
+        assert_eq!(selection_letter(45), Some('M'));
+        assert_eq!(selection_letter(46), Some('Q'));
+        assert_eq!(selection_letter(47), Some('S'));
+        assert_eq!(selection_letter(54), Some('Z'));
+        assert_eq!(selection_letter(55), None);
 
         let letters: Vec<char> = (0..SELECTION_LETTER_COUNT)
             .map(|index| selection_letter(index).unwrap())
             .collect();
         assert_eq!(letters.len(), selection_letters().count());
-        assert!(!letters.contains(&'c') && !letters.contains(&'j') && !letters.contains(&'q'));
+        for command in COMMAND_LETTERS {
+            assert!(!letters.contains(&command), "{command:?}");
+        }
         let unique: std::collections::BTreeSet<char> = letters.iter().copied().collect();
         assert_eq!(unique.len(), SELECTION_LETTER_COUNT);
         assert!(letters.iter().all(|letter| is_selection_letter(*letter)));
     }
 
     #[test]
-    fn selection_letters_are_lowercase_and_case_sensitive() {
-        for letter in [
-            'c', 'C', 'j', 'J', 'q', 'Q', 'A', 'B', 'N', 'P', ' ', '<', '>', '\\',
-        ] {
+    fn selection_letters_are_case_sensitive_and_skip_commands() {
+        for letter in ['c', 'J', 'q', 'N', 'O', 'P', 'R', ' ', '<', '>', '\\', '.'] {
             assert!(!is_selection_letter(letter), "{letter:?}");
         }
-        for letter in ['a', 'b', 'n', 'p', 'z', '0', '9'] {
+        for letter in [
+            'a', 'b', 'j', 'n', 'o', 'p', 'r', 'z', '0', '9', 'A', 'B', 'C', 'Q', 'Z',
+        ] {
             assert!(is_selection_letter(letter), "{letter:?}");
         }
     }
@@ -188,11 +200,11 @@ mod tests {
         for slot in 0..SELECTION_LETTER_COUNT {
             let letter = selection_letter(slot).unwrap();
             assert_eq!(letter_slot(letter), Some(slot));
-            if letter.is_ascii_lowercase() {
-                assert_eq!(letter_slot(letter.to_ascii_uppercase()), None, "{letter:?}");
-            }
         }
-        for letter in ['c', 'J', 'q', '.', ' '] {
+        // `c` and `C` are different slots, or none.
+        assert_eq!(letter_slot('c'), None);
+        assert_eq!(letter_slot('C'), Some(36));
+        for letter in ['c', 'J', 'q', 'O', 'R', '.', ' '] {
             assert_eq!(letter_slot(letter), None, "{letter:?}");
         }
     }
@@ -225,14 +237,20 @@ mod tests {
         );
         assert_eq!(
             selector_command_for_key(KeyCode::Char('9')),
-            Some(SelectorCommand::Select(32))
+            Some(SelectorCommand::Select(33))
+        );
+        assert_eq!(
+            selector_command_for_key(KeyCode::Char('B')),
+            Some(SelectorCommand::Select(35))
         );
         for code in [
             KeyCode::Char('c'),
             KeyCode::Char('q'),
-            KeyCode::Char('B'),
+            KeyCode::Char('J'),
             KeyCode::Char('N'),
+            KeyCode::Char('O'),
             KeyCode::Char('P'),
+            KeyCode::Char('R'),
             KeyCode::Char('<'),
             KeyCode::Left,
             KeyCode::Enter,

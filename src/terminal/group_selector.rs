@@ -1,6 +1,6 @@
 use crate::nntp::active::ActiveGroupList;
 use crate::persistence::newsrc::NewsrcState;
-use crate::state::group_selector::{GroupSelector, SubscriptionStatus};
+use crate::state::group_selector::{GroupOrder, GroupSelector, GroupSortKey, SubscriptionStatus};
 use crate::state::selector_cursor::{SelectorCommand, SelectorCursor};
 use crate::terminal::group_command::{
     self, CommandPrompt, CommandResults, CommandView, ConfirmOperation, PromptStep, ResultsStep,
@@ -29,6 +29,10 @@ enum GroupSelectorOperation {
     StartMarkedGroups,
     /// `\`: replace the prompt with the `Cmd:` command prompt.
     OpenCommandPrompt,
+    /// `O`: replace the prompt with the order question.
+    OpenOrderPrompt,
+    /// `R`: reverse the current order.
+    ReverseOrder,
     Ignore,
 }
 
@@ -46,10 +50,42 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
         KeyCode::Char(' ') => GroupSelectorOperation::StartSelectedGroups,
         KeyCode::Enter => GroupSelectorOperation::StartMarkedGroups,
         KeyCode::Char('\\') => GroupSelectorOperation::OpenCommandPrompt,
+        KeyCode::Char('O') => GroupSelectorOperation::OpenOrderPrompt,
+        KeyCode::Char('R') => GroupSelectorOperation::ReverseOrder,
         code => selector::selector_command_for_key(code).map_or(
             GroupSelectorOperation::Ignore,
             GroupSelectorOperation::Select,
         ),
+    }
+}
+
+/// The question shown in place of the selector prompt after `O`.
+const ORDER_QUESTION: &str = "Order by Newsrc, Group name, or Count? [ngc]";
+
+/// A key at the order question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrderOperation {
+    /// `n`, `g`, or `c`: use this key, forward.
+    Choose(GroupSortKey),
+    /// Esc: keep the order.
+    Cancel,
+    Quit,
+    Ignore,
+}
+
+fn order_operation_for_key(key: KeyEvent) -> OrderOperation {
+    if key.kind != KeyEventKind::Press {
+        return OrderOperation::Ignore;
+    }
+    if crate::terminal::is_interrupt(&key) {
+        return OrderOperation::Quit;
+    }
+    match key.code {
+        KeyCode::Char('n') => OrderOperation::Choose(GroupSortKey::Natural),
+        KeyCode::Char('g') => OrderOperation::Choose(GroupSortKey::Subject),
+        KeyCode::Char('c') => OrderOperation::Choose(GroupSortKey::Count),
+        KeyCode::Esc => OrderOperation::Cancel,
+        _ => OrderOperation::Ignore,
     }
 }
 
@@ -63,6 +99,7 @@ struct GroupPage {
 struct GroupSelectorScreen {
     groups: GroupSelector,
     cursor: SelectorCursor,
+    order: GroupOrder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,15 +109,23 @@ enum SpaceAction {
 }
 
 impl GroupSelectorScreen {
-    fn new(mut groups: GroupSelector, newsrc: &NewsrcState) -> Self {
+    fn new(mut groups: GroupSelector, newsrc: &NewsrcState, order: GroupOrder) -> Self {
         groups.rows.retain(|row| {
-            row.subscription == SubscriptionStatus::Subscribed
-                && group_unread_count(row.first_article, row.last_article, newsrc, &row.name) > 0
+            row.subscription == SubscriptionStatus::Subscribed && row.unread_count(newsrc) > 0
         });
+        groups.sort(order, newsrc);
         Self {
             groups,
             cursor: SelectorCursor::default(),
+            order,
         }
+    }
+
+    /// Shows the rows in `order`, with the cursor back on the first row.
+    fn set_order(&mut self, order: GroupOrder, newsrc: &NewsrcState) {
+        self.order = order;
+        self.groups.sort(order, newsrc);
+        self.cursor = SelectorCursor::default();
     }
 
     /// Applies `command` to `page`, the page shown. Returns the group index
@@ -163,33 +208,6 @@ fn group_pages(groups: &GroupSelector, height: u16) -> Vec<GroupPage> {
         .collect()
 }
 
-fn group_unread_count(
-    first_article: u64,
-    last_article: u64,
-    newsrc: &NewsrcState,
-    group: &str,
-) -> u64 {
-    if first_article == 0 || last_article < first_article {
-        return 0;
-    }
-    let total = last_article.saturating_sub(first_article).saturating_add(1);
-    let ranges = newsrc
-        .entry(group)
-        .into_iter()
-        .flat_map(|entry| &entry.read_ranges)
-        .filter_map(|range| {
-            let first = range.first.max(first_article);
-            let last = range.last.min(last_article);
-            (first <= last).then_some(crate::persistence::newsrc::ArticleRange { first, last })
-        })
-        .collect();
-    let read = crate::persistence::newsrc::normalize_ranges(ranges)
-        .into_iter()
-        .map(|range| range.last.saturating_sub(range.first).saturating_add(1))
-        .fold(0u64, u64::saturating_add);
-    total.saturating_sub(read.min(total))
-}
-
 /// The row of the `-- Select a newsgroup --` prompt: one blank row below
 /// the list, or the bottom row when the list fills the screen.
 fn prompt_row(screen: &GroupSelectorScreen, page: &GroupPage, height: u16) -> u16 {
@@ -216,6 +234,8 @@ enum Mode {
     Results(CommandResults),
     /// `Newsgroup <group> -- subscribe? [yn]` on the `Cmd:` line.
     ConfirmSubscribe(String),
+    /// The order question after `O`.
+    Order,
 }
 
 impl Mode {
@@ -224,6 +244,7 @@ impl Mode {
         match self {
             Self::Command(prompt) => Some(group_command::prompt_text(&prompt.input)),
             Self::ConfirmSubscribe(group) => Some(group_command::subscribe_question(group)),
+            Self::Order => Some(ORDER_QUESTION.to_owned()),
             Self::Select | Self::Results(_) => None,
         }
     }
@@ -256,20 +277,23 @@ const LOADING_GROUP_LIST: &str = "Loading newsgroup list...";
 ///
 /// `marks` names the marked groups. They are shown marked on entry, and the
 /// marks shown are written back before the selector returns, so marks on
-/// groups not yet read survive a reading run.
+/// groups not yet read survive a reading run. `order` works the same way:
+/// the groups are shown in it, and a changed order is written back.
 pub(crate) fn run_interactive_in_session(
     subscribed: &ActiveGroupList,
     full_list: &mut Option<ActiveGroupList>,
     fetch_full_list: impl FnMut() -> Result<ActiveGroupList, String>,
     newsrc: &NewsrcState,
     marks: &mut BTreeSet<String>,
+    order: &mut GroupOrder,
     terminal: &mut TerminalSession,
 ) -> io::Result<GroupSelectorExit> {
     let mut groups = GroupSelector::from_active(subscribed, newsrc);
     groups.restore_marks(marks);
-    let mut screen = GroupSelectorScreen::new(groups, newsrc);
+    let mut screen = GroupSelectorScreen::new(groups, newsrc, *order);
     let exit = run_screen(&mut screen, full_list, fetch_full_list, newsrc, terminal);
     *marks = screen.groups.marked_names();
+    *order = screen.order;
     exit
 }
 
@@ -289,7 +313,7 @@ fn run_screen(
         if redraw {
             let (width, height) = terminal::size()?;
             match &mut mode {
-                Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) => {
+                Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) | Mode::Order => {
                     let pages = group_pages(&screen.groups, height);
                     screen.fit_cursor(&pages);
                     render_group_list(&mut terminal.output, screen, newsrc, &pages, width, height)?;
@@ -415,6 +439,22 @@ fn run_screen(
                 }
                 continue;
             }
+            Mode::Order => {
+                match order_operation_for_key(key) {
+                    OrderOperation::Choose(sort_key) => {
+                        screen.set_order(GroupOrder::forward(sort_key), newsrc);
+                        mode = Mode::Select;
+                        redraw = true;
+                    }
+                    OrderOperation::Cancel => {
+                        mode = Mode::Select;
+                        redraw = true;
+                    }
+                    OrderOperation::Quit => return Ok(GroupSelectorExit::Quit),
+                    OrderOperation::Ignore => {}
+                }
+                continue;
+            }
             Mode::Select => {}
         }
         match operation_for_key(key) {
@@ -469,6 +509,16 @@ fn run_screen(
                     width,
                 )?;
                 mode = Mode::Command(CommandPrompt::default());
+            }
+            GroupSelectorOperation::OpenOrderPrompt => {
+                let (width, height) = terminal::size()?;
+                let row = current_prompt_row(screen, height);
+                group_command::render_line_at(&mut terminal.output, row, ORDER_QUESTION, width)?;
+                mode = Mode::Order;
+            }
+            GroupSelectorOperation::ReverseOrder => {
+                screen.set_order(screen.order.reversed(), newsrc);
+                redraw = true;
             }
             GroupSelectorOperation::Ignore => {}
         }
@@ -532,7 +582,7 @@ fn render_group_list(
             continue;
         };
         let letter = selector::selection_letter(visible_index).unwrap_or(' ');
-        let unread = group_unread_count(row.first_article, row.last_article, newsrc, &row.name);
+        let unread = row.unread_count(newsrc);
         selector::write_line(
             output,
             &format!(
@@ -553,7 +603,8 @@ fn render_group_list(
         selector::write_line(
             output,
             &format!(
-                "-- Select a newsgroup (natural order) -- {label} --  < > / Space: page  q: quit"
+                "-- Select a newsgroup ({}) -- {label} --  < > / Space: page  q: quit",
+                screen.order.label()
             ),
             false,
             width,
@@ -569,7 +620,6 @@ mod tests {
     use crate::nntp::active::{ActiveGroup, PostingStatus};
     use crate::persistence::newsrc::{ArticleRange, NewsrcEntry};
     use crossterm::event::{KeyEvent, KeyModifiers};
-    use std::collections::BTreeMap;
 
     fn group(name: &str, first_article: u64, last_article: u64) -> ActiveGroup {
         ActiveGroup {
@@ -591,24 +641,22 @@ mod tests {
     }
 
     fn subscribed_newsrc(count: usize) -> NewsrcState {
-        NewsrcState {
-            entries: (0..count)
-                .map(|index| {
-                    (
-                        format!("group.{index:02}"),
-                        NewsrcEntry {
-                            subscribed: true,
-                            read_ranges: Vec::new(),
-                        },
-                    )
-                })
-                .collect(),
-        }
+        (0..count)
+            .map(|index| {
+                (
+                    format!("group.{index:02}"),
+                    NewsrcEntry {
+                        subscribed: true,
+                        read_ranges: Vec::new(),
+                    },
+                )
+            })
+            .collect()
     }
 
     fn screen(count: usize) -> GroupSelectorScreen {
         let newsrc = subscribed_newsrc(count);
-        GroupSelectorScreen::new(groups(count), &newsrc)
+        GroupSelectorScreen::new(groups(count), &newsrc, GroupOrder::default())
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -670,21 +718,25 @@ mod tests {
             GroupSelectorOperation::Quit
         );
         assert_eq!(operation_for_key(key(KeyCode::Char('b'))), toggle_key('b'));
-        // Letters match case-sensitively: uppercase selects nothing.
-        for letter in ['A', 'B', 'N', 'P'] {
+        // Uppercase letters select rows too, matched case-sensitively.
+        assert_eq!(operation_for_key(key(KeyCode::Char('A'))), toggle_key('A'));
+        assert_eq!(operation_for_key(key(KeyCode::Char('C'))), toggle_key('C'));
+        // Thread-selector commands never select a group here either.
+        for letter in ['c', 'J', 'N', 'P'] {
             assert_eq!(
                 operation_for_key(key(KeyCode::Char(letter))),
                 GroupSelectorOperation::Ignore,
                 "{letter:?}"
             );
         }
-        // `c` is a reader command, so it never selects a group here either.
-        for letter in ['c', 'C'] {
-            assert_eq!(
-                operation_for_key(key(KeyCode::Char(letter))),
-                GroupSelectorOperation::Ignore
-            );
-        }
+        assert_eq!(
+            operation_for_key(key(KeyCode::Char('O'))),
+            GroupSelectorOperation::OpenOrderPrompt
+        );
+        assert_eq!(
+            operation_for_key(key(KeyCode::Char('R'))),
+            GroupSelectorOperation::ReverseOrder
+        );
         let mut release = key(KeyCode::Char('a'));
         release.kind = crossterm::event::KeyEventKind::Release;
         assert_eq!(operation_for_key(release), GroupSelectorOperation::Ignore);
@@ -693,7 +745,7 @@ mod tests {
     #[test]
     fn rendering_leaves_the_terminal_cursor_on_the_cursor_letter() {
         let newsrc = subscribed_newsrc(3);
-        let mut screen = GroupSelectorScreen::new(groups(3), &newsrc);
+        let mut screen = GroupSelectorScreen::new(groups(3), &newsrc, GroupOrder::default());
         let pages = group_pages(&screen.groups, 10);
         let render = |screen: &GroupSelectorScreen| {
             let mut output = Vec::new();
@@ -708,7 +760,8 @@ mod tests {
         assert!(render(&screen).ends_with("\u{1b}[5;1H"));
 
         // With no groups the cursor stays after the prompt.
-        let empty = GroupSelectorScreen::new(GroupSelector::default(), &newsrc);
+        let empty =
+            GroupSelectorScreen::new(GroupSelector::default(), &newsrc, GroupOrder::default());
         let pages = group_pages(&empty.groups, 10);
         let mut output = Vec::new();
         render_group_list(&mut output, &empty, &newsrc, &pages, 80, 10).unwrap();
@@ -827,7 +880,7 @@ mod tests {
         assert_eq!(pages[0].end_index, 4);
         assert_eq!(pages[7].entries, [28, 29]);
         assert_eq!(group_row_y(&pages[0], 0), Some(2));
-        assert_eq!(selector::selection_letter(22), Some('z'));
+        assert_eq!(selector::selection_letter(23), Some('z'));
     }
 
     #[test]
@@ -915,28 +968,9 @@ mod tests {
     }
 
     #[test]
-    fn unread_counts_clip_read_ranges_to_current_server_range() {
-        let newsrc = NewsrcState {
-            entries: BTreeMap::from([(
-                "group.test".to_owned(),
-                NewsrcEntry {
-                    subscribed: true,
-                    read_ranges: vec![
-                        ArticleRange { first: 1, last: 4 },
-                        ArticleRange { first: 9, last: 20 },
-                    ],
-                },
-            )]),
-        };
-
-        assert_eq!(group_unread_count(5, 10, &newsrc, "group.test"), 4);
-        assert_eq!(group_unread_count(0, 0, &newsrc, "other.test"), 0);
-    }
-
-    #[test]
     fn group_screen_rendering_shares_inverse_headers_and_page_labels() {
         let newsrc = subscribed_newsrc(2);
-        let screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
         let pages = group_pages(&screen.groups, 8);
         let mut output = Vec::new();
 
@@ -954,7 +988,7 @@ mod tests {
     #[test]
     fn full_group_page_keeps_one_blank_row_before_bottom_prompt() {
         let newsrc = subscribed_newsrc(4);
-        let screen = GroupSelectorScreen::new(groups(4), &newsrc);
+        let screen = GroupSelectorScreen::new(groups(4), &newsrc, GroupOrder::default());
         let pages = group_pages(&screen.groups, 8);
         let mut output = Vec::new();
 
@@ -975,26 +1009,27 @@ mod tests {
             ],
             invalid_lines: Vec::new(),
         };
-        let newsrc = NewsrcState {
-            entries: BTreeMap::from([
-                (
-                    "sub.unread".to_owned(),
-                    NewsrcEntry {
-                        subscribed: true,
-                        read_ranges: vec![ArticleRange { first: 1, last: 9 }],
-                    },
-                ),
-                (
-                    "sub.read".to_owned(),
-                    NewsrcEntry {
-                        subscribed: true,
-                        read_ranges: vec![ArticleRange { first: 1, last: 10 }],
-                    },
-                ),
-            ]),
-        };
-        let screen =
-            GroupSelectorScreen::new(GroupSelector::from_active(&active, &newsrc), &newsrc);
+        let newsrc = NewsrcState::from_iter([
+            (
+                "sub.unread".to_owned(),
+                NewsrcEntry {
+                    subscribed: true,
+                    read_ranges: vec![ArticleRange { first: 1, last: 9 }],
+                },
+            ),
+            (
+                "sub.read".to_owned(),
+                NewsrcEntry {
+                    subscribed: true,
+                    read_ranges: vec![ArticleRange { first: 1, last: 10 }],
+                },
+            ),
+        ]);
+        let screen = GroupSelectorScreen::new(
+            GroupSelector::from_active(&active, &newsrc),
+            &newsrc,
+            GroupOrder::default(),
+        );
 
         assert_eq!(
             screen
@@ -1011,9 +1046,175 @@ mod tests {
         crate::nntp::active::retain_named_groups(&mut subscribed, &newsrc.subscribed_groups());
         assert_eq!(subscribed.groups.len(), 2);
         assert_eq!(
-            GroupSelectorScreen::new(GroupSelector::from_active(&subscribed, &newsrc), &newsrc),
+            GroupSelectorScreen::new(
+                GroupSelector::from_active(&subscribed, &newsrc),
+                &newsrc,
+                GroupOrder::default()
+            ),
             screen
         );
+    }
+
+    /// Rows `group.00`..`group.03` with unread counts 4, 1, 3, 2, subscribed
+    /// in the newsrc in the order 02, 00, 03, 01.
+    fn ordered_screen() -> (GroupSelectorScreen, NewsrcState) {
+        let newsrc =
+            NewsrcState::parse("group.02: 1\ngroup.00: \ngroup.03: 1-2\ngroup.01: 1-3\n").state;
+        let groups = GroupSelector::from_groups(
+            &(0..4)
+                .map(|index| group(&format!("group.{index:02}"), 1, 4))
+                .collect::<Vec<_>>(),
+            &newsrc,
+        );
+        let screen = GroupSelectorScreen::new(groups, &newsrc, GroupOrder::default());
+        (screen, newsrc)
+    }
+
+    fn row_names(screen: &GroupSelectorScreen) -> Vec<&str> {
+        screen
+            .groups
+            .rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect()
+    }
+
+    fn rendered_prompt(screen: &GroupSelectorScreen, newsrc: &NewsrcState) -> String {
+        let pages = group_pages(&screen.groups, 20);
+        let mut output = Vec::new();
+        render_group_list(&mut output, screen, newsrc, &pages, 120, 20).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        let start = rendered.find("-- Select").unwrap();
+        rendered[start..].split(" -- ").next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_selector_starts_in_the_given_order_and_names_it_in_the_prompt() {
+        let (screen, newsrc) = ordered_screen();
+        assert_eq!(
+            row_names(&screen),
+            ["group.02", "group.00", "group.03", "group.01"]
+        );
+        assert_eq!(
+            rendered_prompt(&screen, &newsrc),
+            "-- Select a newsgroup (natural order)"
+        );
+
+        let groups = screen.groups.clone();
+        let order = GroupOrder::forward(GroupSortKey::Count).reversed();
+        let screen = GroupSelectorScreen::new(groups, &newsrc, order);
+        assert_eq!(
+            row_names(&screen),
+            ["group.00", "group.02", "group.03", "group.01"]
+        );
+        assert_eq!(
+            rendered_prompt(&screen, &newsrc),
+            "-- Select a newsgroup (reverse count order)"
+        );
+    }
+
+    #[test]
+    fn o_and_r_change_only_the_display_order() {
+        let (mut screen, newsrc) = ordered_screen();
+        let before = newsrc.clone();
+        let pages = group_pages(&screen.groups, 20);
+        screen.apply_selector(SelectorCommand::Down, &pages[0]);
+        screen.toggle_letter('b', &pages[0]);
+
+        // `R` reverses natural order and puts the cursor back on the top row.
+        screen.set_order(screen.order.reversed(), &newsrc);
+        assert_eq!(
+            row_names(&screen),
+            ["group.01", "group.03", "group.00", "group.02"]
+        );
+        assert_eq!((screen.cursor.page(), screen.cursor.slot()), (0, 0));
+        assert_eq!(
+            rendered_prompt(&screen, &newsrc),
+            "-- Select a newsgroup (reverse natural order)"
+        );
+
+        // Each `[ngc]` answer picks its key forward, clearing the reverse.
+        for (letter, label, names) in [
+            (
+                'g',
+                "subject order",
+                ["group.00", "group.01", "group.02", "group.03"],
+            ),
+            (
+                'c',
+                "count order",
+                ["group.01", "group.03", "group.02", "group.00"],
+            ),
+            (
+                'n',
+                "natural order",
+                ["group.02", "group.00", "group.03", "group.01"],
+            ),
+        ] {
+            screen.set_order(screen.order.reversed(), &newsrc);
+            let OrderOperation::Choose(sort_key) =
+                order_operation_for_key(key(KeyCode::Char(letter)))
+            else {
+                panic!("{letter:?} picks an order");
+            };
+            screen.set_order(GroupOrder::forward(sort_key), &newsrc);
+            assert_eq!(row_names(&screen), names, "{letter:?}");
+            assert_eq!(
+                rendered_prompt(&screen, &newsrc),
+                format!("-- Select a newsgroup ({label})")
+            );
+        }
+        // The mark stays on its group, and the newsrc is untouched.
+        assert_eq!(screen.groups.marked_groups(), ["group.00"]);
+        assert_eq!(newsrc, before);
+    }
+
+    #[test]
+    fn order_question_keys() {
+        assert_eq!(
+            order_operation_for_key(key(KeyCode::Esc)),
+            OrderOperation::Cancel
+        );
+        assert_eq!(
+            order_operation_for_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            OrderOperation::Quit
+        );
+        for code in [
+            KeyCode::Char('N'),
+            KeyCode::Char('G'),
+            KeyCode::Char('q'),
+            KeyCode::Char('x'),
+            KeyCode::Enter,
+        ] {
+            assert_eq!(
+                order_operation_for_key(key(code)),
+                OrderOperation::Ignore,
+                "{code:?}"
+            );
+        }
+        let mut release = key(KeyCode::Char('n'));
+        release.kind = crossterm::event::KeyEventKind::Release;
+        assert_eq!(order_operation_for_key(release), OrderOperation::Ignore);
+    }
+
+    #[test]
+    fn order_question_replaces_the_select_prompt_on_its_row() {
+        let (mut screen, newsrc) = ordered_screen();
+        let row = current_prompt_row(&mut screen, 20);
+        assert_eq!(
+            Mode::Order.prompt_line().as_deref(),
+            Some("Order by Newsrc, Group name, or Count? [ngc]")
+        );
+        let pages = group_pages(&screen.groups, 20);
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 20).unwrap();
+        group_command::render_line_at(&mut output, row, &Mode::Order.prompt_line().unwrap(), 80)
+            .unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.ends_with(&format!(
+            "\u{1b}[{};1H\u{1b}[2KOrder by Newsrc, Group name, or Count? [ngc]",
+            row + 1
+        )));
     }
 
     #[test]
@@ -1029,7 +1230,7 @@ mod tests {
         let newsrc = subscribed_newsrc(3);
         let mut groups = groups(3);
         groups.restore_marks(&BTreeSet::from(["group.01".to_owned()]));
-        let screen = GroupSelectorScreen::new(groups, &newsrc);
+        let screen = GroupSelectorScreen::new(groups, &newsrc, GroupOrder::default());
         let pages = group_pages(&screen.groups, 10);
         let mut output = Vec::new();
         render_group_list(&mut output, &screen, &newsrc, &pages, 80, 10).unwrap();
@@ -1049,7 +1250,7 @@ mod tests {
     #[test]
     fn command_prompt_replaces_the_select_prompt_on_its_row() {
         let newsrc = subscribed_newsrc(2);
-        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
         assert_eq!(current_prompt_row(&mut screen, 8), 5);
         assert_eq!(current_prompt_row(&mut screen, 4), 3);
 
@@ -1067,7 +1268,7 @@ mod tests {
     #[test]
     fn cancelling_or_finishing_a_command_redraws_the_select_prompt() {
         let newsrc = subscribed_newsrc(2);
-        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
         let row = current_prompt_row(&mut screen, 8);
         let pages = group_pages(&screen.groups, 8);
         let mut prompt = CommandPrompt::default();
@@ -1114,7 +1315,7 @@ mod tests {
     #[test]
     fn g_command_asks_to_subscribe_on_the_cmd_line() {
         let newsrc = subscribed_newsrc(2);
-        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
         let row = current_prompt_row(&mut screen, 8);
         let mut prompt = CommandPrompt::default();
         for character in "g example.news".chars() {
@@ -1155,12 +1356,16 @@ mod tests {
         };
         let mut newsrc = NewsrcState::parse("example.news! 1-3\nsub.news: \n").state;
         let names = |newsrc: &NewsrcState| {
-            GroupSelectorScreen::new(GroupSelector::from_active(&active, newsrc), newsrc)
-                .groups
-                .rows
-                .into_iter()
-                .map(|row| row.name)
-                .collect::<Vec<_>>()
+            GroupSelectorScreen::new(
+                GroupSelector::from_active(&active, newsrc),
+                newsrc,
+                GroupOrder::default(),
+            )
+            .groups
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect::<Vec<_>>()
         };
         assert_eq!(names(&newsrc), ["sub.news"]);
 
@@ -1176,9 +1381,15 @@ mod tests {
 
         assert_eq!(saved, "example.news: 1-3\nsub.news: \n");
         assert_eq!(names(&newsrc), ["example.news", "sub.news"]);
-        let screen =
-            GroupSelectorScreen::new(GroupSelector::from_active(&active, &newsrc), &newsrc);
-        assert_eq!(group_unread_count(1, 10, &newsrc, "example.news"), 7);
+        let screen = GroupSelectorScreen::new(
+            GroupSelector::from_active(&active, &newsrc),
+            &newsrc,
+            GroupOrder::default(),
+        );
+        assert_eq!(
+            crate::state::group_selector::unread_count(1, 10, &newsrc, "example.news"),
+            7
+        );
         assert_eq!(
             screen.groups.rows[0].subscription,
             SubscriptionStatus::Subscribed
@@ -1187,26 +1398,29 @@ mod tests {
 
     #[test]
     fn letters_and_digits_select_group_rows_after_command_letters_are_skipped() {
-        let mut screen = screen(35);
-        let pages = group_pages(&screen.groups, 50);
+        let mut screen = screen(57);
+        let pages = group_pages(&screen.groups, 70);
 
-        // 33 letters fit on a page, so the 34th group starts the next page.
+        // 55 letters fit on a page, so the 56th group starts the next page.
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].entries.len(), 33);
-        assert_eq!(pages[1].entries, [33, 34]);
+        assert_eq!(pages[0].entries.len(), 55);
+        assert_eq!(pages[1].entries, [55, 56]);
         let rendered: Vec<Option<char>> = (0..pages[0].entries.len())
             .map(selector::selection_letter)
             .collect();
         assert!(rendered.iter().all(Option::is_some));
-        for command in ['c', 'j', 'q'] {
+        for command in ['c', 'q', 'J', 'N', 'O', 'P', 'R'] {
             assert!(!rendered.contains(&Some(command)), "{command}");
         }
 
-        assert_eq!(screen.toggle_letter('j', &pages[0]), None);
-        assert_eq!(screen.toggle_letter('0', &pages[0]), Some((23, true)));
-        assert_eq!(screen.toggle_letter('9', &pages[0]), Some((32, true)));
-        assert_eq!(screen.toggle_letter('b', &pages[1]), Some((34, true)));
-        assert_eq!(screen.groups.rows[23].name, "group.23");
-        assert_eq!(screen.groups.rows[32].name, "group.32");
+        assert_eq!(screen.toggle_letter('J', &pages[0]), None);
+        assert_eq!(screen.toggle_letter('j', &pages[0]), Some((8, true)));
+        assert_eq!(screen.toggle_letter('0', &pages[0]), Some((24, true)));
+        assert_eq!(screen.toggle_letter('9', &pages[0]), Some((33, true)));
+        assert_eq!(screen.toggle_letter('A', &pages[0]), Some((34, true)));
+        assert_eq!(screen.toggle_letter('Z', &pages[0]), Some((54, true)));
+        assert_eq!(screen.toggle_letter('b', &pages[1]), Some((56, true)));
+        assert_eq!(screen.groups.rows[24].name, "group.24");
+        assert_eq!(screen.groups.rows[54].name, "group.54");
     }
 }

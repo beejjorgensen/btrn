@@ -1341,9 +1341,9 @@ mod tests {
 
     #[test]
     fn thread_pager_keys_are_literal_and_screen_specific() {
-        assert_eq!(selector::selection_letter(14), Some('r'));
-        assert_eq!(selector::selection_letter(22), Some('z'));
-        assert_eq!(selector::selection_letter(23), Some('0'));
+        assert_eq!(selector::selection_letter(15), Some('r'));
+        assert_eq!(selector::selection_letter(23), Some('z'));
+        assert_eq!(selector::selection_letter(24), Some('0'));
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('k'))),
             toggle_key('k')
@@ -1402,8 +1402,17 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('F'))),
-            ReaderOperation::Ignore
+            toggle_key('F')
         );
+        // The newsgroup selector's order keys do nothing on the thread
+        // selector, and are not row letters there either.
+        for letter in ['O', 'R'] {
+            assert_eq!(
+                operation_for_key(ReaderScreen::Threads, key(KeyCode::Char(letter))),
+                ReaderOperation::Ignore,
+                "{letter:?}"
+            );
+        }
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
             assert_eq!(
@@ -2180,13 +2189,14 @@ mod tests {
                 ReaderOperation::Interrupt
             );
         }
+        // Uppercase `C` and `Q` are row letters, not commands.
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, typed_key('C')),
-            ReaderOperation::Ignore
+            toggle_key('C')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, typed_key('Q')),
-            ReaderOperation::Ignore
+            toggle_key('Q')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, typed_key('d')),
@@ -2517,23 +2527,29 @@ mod tests {
     }
 
     #[test]
-    fn capital_j_junks_on_every_reader_screen_and_j_selects_nothing() {
+    fn capital_j_junks_on_every_reader_screen_and_j_is_a_row_letter() {
         for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
             assert_eq!(
                 operation_for_key(screen, typed_key('J')),
                 ReaderOperation::Junk
             );
-            assert_eq!(
-                operation_for_key(screen, typed_key('j')),
-                ReaderOperation::Ignore
-            );
         }
-        // No thread row is lettered `j`: the eighth and ninth are `i`, `k`.
-        let data = session_with_threads(9);
+        // Matching is case-sensitive, so `j` letters a thread row and does
+        // nothing on the article view.
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, typed_key('j')),
+            toggle_key('j')
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, typed_key('j')),
+            ReaderOperation::Ignore
+        );
+        // The eighth, ninth, and tenth rows are `i`, `j`, `k`.
+        let data = session_with_threads(10);
         let mut reader = reader_for(&data);
         let pages = thread_pages(&reader.threads, &data, 20);
-        assert_eq!(reader.toggle_letter('j', &pages[0]), None);
-        assert_eq!(reader.toggle_letter('k', &pages[0]), Some((8, true)));
+        assert_eq!(reader.toggle_letter('j', &pages[0]), Some((8, true)));
+        assert_eq!(reader.toggle_letter('k', &pages[0]), Some((9, true)));
     }
 
     #[test]
