@@ -4,6 +4,13 @@
     "dockerfile": "Dockerfile",
     "context": ".."
   },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "mounts": [
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+  ],
   "customizations": {
     "vscode": {
       "extensions": [
@@ -21,6 +28,6 @@
     "CARGO_TERM_COLOR": "always",
     "RUST_BACKTRACE": "1"
   },
-  "postCreateCommand": "rustup default stable && rustup component add rustfmt clippy rust-analyzer",
+  "postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.claude && rustup default stable && rustup component add rustfmt clippy rust-analyzer",
   "remoteUser": "vscode"
 }
