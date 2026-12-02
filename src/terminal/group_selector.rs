@@ -542,6 +542,23 @@ pub(crate) fn render_loading_threads(output: &mut impl Write, percent: usize) ->
     output.flush()
 }
 
+/// Narrowest unread-count column: five digits fit beside the letter and
+/// mark, with a space before the count until it reaches five digits.
+const MIN_COUNT_WIDTH: usize = 5;
+
+/// The width of the unread-count column: [`MIN_COUNT_WIDTH`], or the digits
+/// of the largest count in the whole list if wider, so every group name
+/// starts in the same column on every page.
+fn count_width(groups: &GroupSelector, newsrc: &NewsrcState) -> usize {
+    groups
+        .rows
+        .iter()
+        .map(|row| row.unread_count(newsrc).to_string().len())
+        .max()
+        .unwrap_or(0)
+        .max(MIN_COUNT_WIDTH)
+}
+
 fn render_group_list(
     output: &mut impl Write,
     screen: &GroupSelectorScreen,
@@ -577,6 +594,7 @@ fn render_group_list(
     if screen.groups.rows.is_empty() && height > 5 {
         selector::write_line(output, "No newsgroups", true, width, false)?;
     }
+    let count_width = count_width(&screen.groups, newsrc);
     for (visible_index, group_index) in page.entries.iter().enumerate() {
         let Some(row) = screen.groups.rows.get(*group_index) else {
             continue;
@@ -586,7 +604,7 @@ fn render_group_list(
         selector::write_line(
             output,
             &format!(
-                "{letter}{}  {unread:>3} {}",
+                "{letter}{}{unread:>count_width$} {}",
                 if row.marked { "+" } else { " " },
                 row.name
             ),
@@ -986,6 +1004,72 @@ mod tests {
         assert!(rendered.contains("\u{1b}[6;1H"));
         assert!(rendered.contains("\u{1b}[7m-- Select a newsgroup"));
         assert!(rendered.contains("All"));
+    }
+
+    /// One subscribed, entirely unread group per count, named `n.<count>`.
+    fn counted_screen(counts: &[u64]) -> (GroupSelectorScreen, NewsrcState) {
+        let newsrc = counts
+            .iter()
+            .map(|count| {
+                (
+                    format!("n.{count}"),
+                    NewsrcEntry {
+                        subscribed: true,
+                        read_ranges: Vec::new(),
+                    },
+                )
+            })
+            .collect::<NewsrcState>();
+        let groups = GroupSelector::from_groups(
+            &counts
+                .iter()
+                .map(|count| group(&format!("n.{count}"), 1, *count))
+                .collect::<Vec<_>>(),
+            &newsrc,
+        );
+        let screen = GroupSelectorScreen::new(groups, &newsrc, GroupOrder::default());
+        (screen, newsrc)
+    }
+
+    /// The rendered group rows, keyed by group name.
+    fn group_rows(screen: &GroupSelectorScreen, newsrc: &NewsrcState) -> Vec<String> {
+        let pages = group_pages(&screen.groups, 20);
+        let mut output = Vec::new();
+        render_group_list(&mut output, screen, newsrc, &pages, 80, 20).unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .split("\r\n")
+            .filter(|line| line.contains(" n."))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn group_names_line_up_for_counts_up_to_five_digits() {
+        let (mut screen, newsrc) = counted_screen(&[1, 100, 2620, 12345]);
+        screen.groups.toggle(2);
+        assert_eq!(
+            group_rows(&screen, &newsrc),
+            [
+                "a     1 n.1",
+                "b   100 n.100",
+                "d+ 2620 n.2620",
+                "e 12345 n.12345",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_over_five_digits_widens_the_whole_column() {
+        let (screen, newsrc) = counted_screen(&[1, 123456]);
+        assert_eq!(count_width(&screen.groups, &newsrc), 6);
+        assert_eq!(
+            group_rows(&screen, &newsrc),
+            ["a      1 n.1", "b 123456 n.123456"]
+        );
+        assert_eq!(count_width(&GroupSelector::default(), &newsrc), 5);
+        let (small, newsrc) = counted_screen(&[3, 40]);
+        assert_eq!(count_width(&small.groups, &newsrc), 5);
     }
 
     #[test]

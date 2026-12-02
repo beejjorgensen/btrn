@@ -146,6 +146,8 @@ in mind: a key to toggle "all"/"subscribed-only".)
 
 The count beside each group is the unread article-number count estimated from
 the server's active range and the group's newsrc read ranges.
+The count is right-aligned in a column 5 characters wide, widened to fit the
+largest count in the list, so every group name starts in the same column.
 
 The list is paginated when its contents do not fit in the available terminal
 height.
