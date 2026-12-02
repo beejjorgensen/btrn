@@ -1,5 +1,6 @@
 use crate::nntp::active::{ActiveGroupList, PostingStatus};
 use crate::persistence::newsrc::NewsrcState;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubscriptionStatus {
@@ -65,6 +66,22 @@ impl GroupSelector {
         let row = self.rows.get_mut(index)?;
         row.marked = !row.marked;
         Some(row.marked)
+    }
+
+    /// Marks the rows named in `marks` and unmarks the rest. Names with no
+    /// row are ignored.
+    pub fn restore_marks(&mut self, marks: &BTreeSet<String>) {
+        for row in &mut self.rows {
+            row.marked = marks.contains(&row.name);
+        }
+    }
+
+    /// The names of the marked rows, to restore on the next visit.
+    pub fn marked_names(&self) -> BTreeSet<String> {
+        self.marked_groups()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn marked_groups(&self) -> Vec<&str> {
@@ -170,6 +187,30 @@ mod tests {
             SubscriptionStatus::Unsubscribed
         );
         assert_eq!(selector.rows[2].subscription, SubscriptionStatus::Untracked);
+    }
+
+    #[test]
+    fn marks_round_trip_by_name_across_rebuilds() {
+        let groups = [
+            group("comp.test", 1, 1),
+            group("misc.test", 2, 2),
+            group("z.test", 3, 3),
+        ];
+        let mut selector = GroupSelector::from_groups(&groups, &newsrc());
+        selector.toggle(0);
+        selector.toggle(2);
+        let mut marks = selector.marked_names();
+        marks.remove("comp.test");
+        marks.insert("gone.test".to_owned());
+
+        let mut rebuilt = GroupSelector::from_groups(&groups, &newsrc());
+        rebuilt.restore_marks(&marks);
+        assert_eq!(rebuilt.marked_groups(), ["z.test"]);
+        assert_eq!(
+            rebuilt.marked_names(),
+            BTreeSet::from(["z.test".to_owned()]),
+            "a name with no row is not kept"
+        );
     }
 
     #[test]

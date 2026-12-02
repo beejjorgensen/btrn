@@ -5,9 +5,11 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::QueueableCommand;
 use std::io::{self, Write};
 
-/// Keys that are commands on a selector screen and are therefore never
-/// given to a row: `c` catches up and `j` junks (thread selector), and `q`
-/// quits.
+/// Lowercase keys that are commands on a selector screen and are therefore
+/// never given to a row: `c` catches up and `q` quits. `j` is skipped too so
+/// a mistyped `J` (junk, thread selector) never toggles a row. Row letters are
+/// lowercase and match exactly, so uppercase keys such as `J`, `N`, and `P`
+/// stay free for commands.
 const COMMAND_LETTERS: [char; 3] = ['c', 'j', 'q'];
 
 /// How many rows one selector page can letter; pages hold at most this many.
@@ -23,16 +25,15 @@ pub(crate) fn selection_letter(index: usize) -> Option<char> {
     selection_letters().nth(index)
 }
 
-/// Whether `letter` can select a row, in either case: a letter or digit that
-/// is not a selector command key.
+/// Whether `letter` can select a row: a lowercase letter or digit that is not
+/// a selector command key. Matching is case-sensitive.
 pub(crate) fn is_selection_letter(letter: char) -> bool {
-    letter.is_ascii_alphanumeric() && !COMMAND_LETTERS.contains(&letter.to_ascii_lowercase())
+    (letter.is_ascii_lowercase() || letter.is_ascii_digit()) && !COMMAND_LETTERS.contains(&letter)
 }
 
-/// The slot of the row `letter` selects on a page, in either case: the
-/// inverse of [`selection_letter`].
+/// The slot of the row `letter` selects on a page: the inverse of
+/// [`selection_letter`]. Uppercase letters select nothing.
 pub(crate) fn letter_slot(letter: char) -> Option<usize> {
-    let letter = letter.to_ascii_lowercase();
     selection_letters().position(|candidate| candidate == letter)
 }
 
@@ -171,21 +172,25 @@ mod tests {
     }
 
     #[test]
-    fn command_keys_are_not_selection_letters_in_either_case() {
-        for letter in ['c', 'C', 'j', 'J', 'q', 'Q', ' ', '<', '>', '\\'] {
+    fn selection_letters_are_lowercase_and_case_sensitive() {
+        for letter in [
+            'c', 'C', 'j', 'J', 'q', 'Q', 'A', 'B', 'N', 'P', ' ', '<', '>', '\\',
+        ] {
             assert!(!is_selection_letter(letter), "{letter:?}");
         }
-        for letter in ['a', 'B', 'z', '0', '9'] {
+        for letter in ['a', 'b', 'n', 'p', 'z', '0', '9'] {
             assert!(is_selection_letter(letter), "{letter:?}");
         }
     }
 
     #[test]
-    fn letter_slots_invert_selection_letters_in_either_case() {
+    fn letter_slots_invert_selection_letters() {
         for slot in 0..SELECTION_LETTER_COUNT {
             let letter = selection_letter(slot).unwrap();
             assert_eq!(letter_slot(letter), Some(slot));
-            assert_eq!(letter_slot(letter.to_ascii_uppercase()), Some(slot));
+            if letter.is_ascii_lowercase() {
+                assert_eq!(letter_slot(letter.to_ascii_uppercase()), None, "{letter:?}");
+            }
         }
         for letter in ['c', 'J', 'q', '.', ' '] {
             assert_eq!(letter_slot(letter), None, "{letter:?}");
@@ -215,7 +220,7 @@ mod tests {
             Some(SelectorCommand::SelectAtCursor)
         );
         assert_eq!(
-            selector_command_for_key(KeyCode::Char('B')),
+            selector_command_for_key(KeyCode::Char('b')),
             Some(SelectorCommand::Select(1))
         );
         assert_eq!(
@@ -225,6 +230,9 @@ mod tests {
         for code in [
             KeyCode::Char('c'),
             KeyCode::Char('q'),
+            KeyCode::Char('B'),
+            KeyCode::Char('N'),
+            KeyCode::Char('P'),
             KeyCode::Char('<'),
             KeyCode::Left,
             KeyCode::Enter,

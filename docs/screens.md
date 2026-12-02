@@ -56,8 +56,11 @@ Selectors can have multiple pages. The footer indicates the current page:
 The selector assigns letters to the visible items on the current page. Letters
 used by commands are skipped. Typing an item's letter toggles its mark.
 
-`c`, `j`, and `q` are commands, so neither selector ever assigns them, in
-either case, and a page holds at most the 33 remaining letters and digits
+Row letters are lowercase letters and digits, and they match
+case-sensitively: an uppercase letter never selects a row, so uppercase keys
+such as `J`, `N`, and `P` are free for commands. `c` and `q` are commands, and
+`j` is skipped so a mistyped `J` never toggles a row. Neither selector assigns
+those three, and a page holds at most the 33 remaining letters and digits
 (`selection_letter` and `SELECTION_LETTER_COUNT` in `src/terminal/selector.rs`).
 The newsgroup selector has no `c` or `J` command but skips those letters too,
 so both selectors letter their rows the same way: `a`, `b`, `d`, ..., `i`,
@@ -123,6 +126,11 @@ When the list fills the available space, the prompt may be at the bottom.
 Typing the letter beside a newsgroup marks it for reading. A `+` appears
 immediately after the letter without shifting the rest of the row. Multiple
 groups can be marked before starting.
+
+Marks last for the whole session, across returns from reading. Each group's
+mark is cleared as soon as the group is entered, so after a reading run that
+ended early (`q`), only the groups not yet entered are still marked. A marked
+group that drops out of the list (no unread articles) loses its mark.
 
 Letters a-z and digits 0-9 can be used to represent newsgroups. Except that any
 letters or digits that are otherwise used to control the newsgroup selector UI
@@ -348,9 +356,11 @@ Keys:
 * `.`: toggle the mark of the thread under the cursor, as its letter does
 * Down or `]`, Up or `[`: move the cursor to the next or previous row,
   wrapping. In the article view these keys move through the thread instead.
-* `q`: return to the newsgroup selector (or, in a multi-group reading run,
-  finish this group and continue to the next selected group; after the last
-  one, the newsgroup selector is shown again)
+* `q`: end the reading run and return to the newsgroup selector
+* `N`: stop reading this group and read the next group in the reading run;
+  after the last one, return to the newsgroup selector
+* `P`: stop reading this group and read the previous group in the reading
+  run; from the first one, return to the newsgroup selector
 * `Esc`: quit the app, including from a multi-group reading run
 * `>`: advance to the next page; do nothing on the last page
 * `<`: go to the previous page
@@ -368,6 +378,15 @@ Keys:
   one (`No threads` when none remain). With no threads marked, do nothing.
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
+
+Space or Return on the newsgroup selector starts a reading run over the
+groups chosen there (the marked groups, or every group shown when none are
+marked), in display order. That list is fixed for the whole run: `N` and `P`
+move through it even to groups already read and no longer marked, and they
+do not wrap. The run ends at `q`, or when `N` or `P` would move past either
+end; the newsgroup selector is then shown. Opened with `--interactive
+--group`, there is no run and every way out of the group exits the program
+after saving newsrc.
 
 The newsgroup name at the top and the entire `Select Threads` prompt line are
 rendered in inverse colors. Article rows without a letter are indented one
@@ -486,7 +505,9 @@ Keys:
   the reading run, returning to the thread selector after the last one
 * `n`: skip to the next unread article
 * `p`: go back to the previous unread article in the current thread
-* `q`, Backspace, or `Esc`: return to the thread selector
+* `q`: end the reading run and return to the newsgroup selector, at the
+  `--MORE--` prompt or the end-of-article prompt
+* Backspace or `Esc`: return to the thread selector
 * `r`: redraw
 * Ctrl-R: restart the article from its first page with the usual headers, as
   if just arrived
@@ -540,10 +561,9 @@ Mark everything in example.news as read? [yn]
 
 * `y`: mark every article from 1 through the group's highest article number
   from `GROUP` read (see
-  [catching up](./persistence.md#catching-up--implemented)), then finish the
-  group as `q` on the thread selector does: in a multi-group reading run,
-  continue to the next selected group; after the last one, or when no more
-  groups are selected, show the newsgroup selector again. Opened with
+  [catching up](./persistence.md#catching-up--implemented)), then leave the
+  group as `N` on the thread selector does: read the next group in the
+  reading run, or, after the last one, show the newsgroup selector again. Opened with
   `--interactive --group`, the program exits after saving newsrc.
 * `n` or `Esc`: mark nothing. From the thread selector, redraw it as it was,
   on the same page with the same marks. From either article prompt, show the

@@ -4,6 +4,7 @@ use crate::nntp::{ArticleError, NntpSession};
 use crate::posting::draft::Quote;
 use crate::posting::PostingSettings;
 use crate::state::article_navigation::{plan_subtree_catch_up, ArticleNavigation, SubtreeAdvance};
+use crate::state::reading_run::{ReadingRun, RunMove};
 use crate::state::selector_cursor::{SelectorCommand, SelectorCursor};
 use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
 use crate::state::thread_list::ThreadList;
@@ -30,8 +31,15 @@ use std::io::{self, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReaderOperation {
+    /// `Esc`: close the article, or on the thread selector quit the app.
     Quit,
-    FinishGroup,
+    /// `q`: leave the reading run and show the newsgroup selector.
+    ReturnToGroupSelector,
+    /// `N` on the thread selector: read the next group in the reading run.
+    NextGroup,
+    /// `P` on the thread selector: read the previous group in the reading
+    /// run.
+    PreviousGroup,
     /// On the thread selector, a row's letter, `.`, Up or `[`, Down or `]`:
     /// toggle a row or move the cursor (see
     /// [`selector::selector_command_for_key`]).
@@ -86,8 +94,9 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (_, KeyCode::Esc) => ReaderOperation::Quit,
         (_, KeyCode::Char('c')) => ReaderOperation::CatchUp,
         (_, KeyCode::Char('J')) => ReaderOperation::Junk,
-        (ReaderScreen::Threads, KeyCode::Char('q')) => ReaderOperation::FinishGroup,
-        (ReaderScreen::Article, KeyCode::Char('q')) => ReaderOperation::Quit,
+        (_, KeyCode::Char('q')) => ReaderOperation::ReturnToGroupSelector,
+        (ReaderScreen::Threads, KeyCode::Char('N')) => ReaderOperation::NextGroup,
+        (ReaderScreen::Threads, KeyCode::Char('P')) => ReaderOperation::PreviousGroup,
         (ReaderScreen::Threads, KeyCode::Char('>')) => ReaderOperation::NextPage,
         (ReaderScreen::Threads, KeyCode::Char('<')) => ReaderOperation::PreviousPage,
         (ReaderScreen::Threads, KeyCode::Char(' ')) => ReaderOperation::StartSelectedThreads,
@@ -126,29 +135,41 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
     }
 }
 
+/// Why one group's reader returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReaderExit {
-    FinishGroup,
+    /// `q`: end the reading run.
+    GroupSelector,
+    /// `N`, or `y` at the catch-up question.
+    NextGroup,
+    /// `P`.
+    PreviousGroup,
     QuitApplication,
 }
 
 /// What follows one group's reader in a reading run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterGroup {
-    /// Read the next selected group.
-    NextGroup,
+    /// Read the run's current group, which `after_group` moved to.
+    ReadGroup,
     /// The run is over; show the newsgroup selector again.
     GroupSelector,
     QuitApplication,
 }
 
-/// Where a reading run goes after a group's reader exits with `exit`, with
-/// `groups_remaining` selected groups still to read.
-pub(crate) fn after_group(exit: ReaderExit, groups_remaining: usize) -> AfterGroup {
-    match exit {
-        ReaderExit::QuitApplication => AfterGroup::QuitApplication,
-        ReaderExit::FinishGroup if groups_remaining > 0 => AfterGroup::NextGroup,
-        ReaderExit::FinishGroup => AfterGroup::GroupSelector,
+/// Where a reading run goes after a group's reader exits with `exit`. A move
+/// past either end of `run` ends it.
+pub(crate) fn after_group(exit: ReaderExit, run: &mut ReadingRun) -> AfterGroup {
+    let motion = match exit {
+        ReaderExit::QuitApplication => return AfterGroup::QuitApplication,
+        ReaderExit::GroupSelector => return AfterGroup::GroupSelector,
+        ReaderExit::NextGroup => RunMove::Next,
+        ReaderExit::PreviousGroup => RunMove::Previous,
+    };
+    if run.step(motion) {
+        AfterGroup::ReadGroup
+    } else {
+        AfterGroup::GroupSelector
     }
 }
 
@@ -678,7 +699,7 @@ impl ReaderState {
     }
 
     /// Acts on `answer` to the catch-up question. `y` marks articles 1
-    /// through the group's highest number read and finishes the group;
+    /// through the group's highest number read and moves on to the next group in the run;
     /// `n` and `Esc` change no read state and move an open article to its
     /// end-of-article prompt; other keys keep the question.
     pub(crate) fn answer_catch_up(
@@ -691,7 +712,7 @@ impl ReaderState {
                 state
                     .catch_up(&self.threads.group_name, self.group_last_article)
                     .map_err(ReaderStateError::State)?;
-                Ok(CatchUpStep::Exit(ReaderExit::FinishGroup))
+                Ok(CatchUpStep::Exit(ReaderExit::NextGroup))
             }
             ConfirmOperation::No => {
                 if self.screen() == ReaderScreen::Article {
@@ -932,14 +953,9 @@ pub(crate) fn run_interactive_in_session(
                     return Ok(ReaderExit::QuitApplication);
                 }
             }
-            ReaderOperation::FinishGroup => {
-                if reader_state.screen() == ReaderScreen::Article {
-                    reader_state.close_article(state);
-                    redraw = true;
-                } else {
-                    return Ok(ReaderExit::FinishGroup);
-                }
-            }
+            ReaderOperation::ReturnToGroupSelector => return Ok(ReaderExit::GroupSelector),
+            ReaderOperation::NextGroup => return Ok(ReaderExit::NextGroup),
+            ReaderOperation::PreviousGroup => return Ok(ReaderExit::PreviousGroup),
             ReaderOperation::Select(command) => {
                 let (_, height) = terminal::size()?;
                 let pages = thread_pages(&reader_state.threads, state, height);
@@ -1354,7 +1370,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('q'))),
-            ReaderOperation::FinishGroup
+            ReaderOperation::ReturnToGroupSelector
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Esc)),
@@ -1386,7 +1402,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('F'))),
-            toggle_key('f')
+            ReaderOperation::Ignore
         );
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
@@ -1493,12 +1509,15 @@ mod tests {
 
     #[test]
     fn article_view_return_keys_close_the_article() {
-        for code in [KeyCode::Char('q'), KeyCode::Esc] {
-            assert_eq!(
-                operation_for_key(ReaderScreen::Article, key(code)),
-                ReaderOperation::Quit
-            );
-        }
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, key(KeyCode::Esc)),
+            ReaderOperation::Quit
+        );
+        // `q` leaves for the newsgroup selector instead.
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, key(KeyCode::Char('q'))),
+            ReaderOperation::ReturnToGroupSelector
+        );
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Backspace)),
             ReaderOperation::CloseArticle
@@ -2217,14 +2236,14 @@ mod tests {
     }
 
     #[test]
-    fn yes_catches_up_the_group_and_finishes_it_from_every_origin() {
+    fn yes_catches_up_the_group_and_moves_to_the_next_from_every_origin() {
         for (origin, mut reader) in catch_up_origins(&thread_session()) {
             let mut data = thread_session();
             data.newsrc =
                 crate::persistence::newsrc::NewsrcState::parse("comp.test: 1-3,11,40-60\n").state;
             assert_eq!(
                 reader.answer_catch_up(&mut data, ConfirmOperation::Yes),
-                Ok(CatchUpStep::Exit(ReaderExit::FinishGroup)),
+                Ok(CatchUpStep::Exit(ReaderExit::NextGroup)),
                 "{origin}"
             );
             // reader_for gives the group a highest article number of 100.
@@ -2296,20 +2315,32 @@ mod tests {
         }
     }
 
+    /// A run over three groups positioned at `index`.
+    fn run_at(index: usize) -> ReadingRun {
+        let mut run =
+            ReadingRun::new(["a.test", "b.test", "c.test"].map(str::to_owned).to_vec()).unwrap();
+        for _ in 0..index {
+            assert!(run.step(RunMove::Next));
+        }
+        run
+    }
+
     #[test]
-    fn finishing_a_group_reads_the_next_selected_one_or_returns_to_the_selector() {
-        assert_eq!(
-            after_group(ReaderExit::FinishGroup, 2),
-            AfterGroup::NextGroup
-        );
-        assert_eq!(
-            after_group(ReaderExit::FinishGroup, 0),
-            AfterGroup::GroupSelector
-        );
-        assert_eq!(
-            after_group(ReaderExit::QuitApplication, 2),
-            AfterGroup::QuitApplication
-        );
+    fn next_and_previous_move_through_the_run_or_return_to_the_selector() {
+        use AfterGroup::{GroupSelector, QuitApplication, ReadGroup};
+        let cases = [
+            (0, ReaderExit::NextGroup, ReadGroup, "b.test"),
+            (2, ReaderExit::NextGroup, GroupSelector, "c.test"),
+            (1, ReaderExit::PreviousGroup, ReadGroup, "a.test"),
+            (0, ReaderExit::PreviousGroup, GroupSelector, "a.test"),
+            (1, ReaderExit::GroupSelector, GroupSelector, "b.test"),
+            (1, ReaderExit::QuitApplication, QuitApplication, "b.test"),
+        ];
+        for (index, exit, expected, current) in cases {
+            let mut run = run_at(index);
+            assert_eq!(after_group(exit, &mut run), expected, "{index} {exit:?}");
+            assert_eq!(run.current(), current, "{index} {exit:?}");
+        }
     }
 
     /// Drives `c` and an answer through the same dispatch the reader loop
@@ -2328,15 +2359,13 @@ mod tests {
         for (origin, before) in catch_up_origins(&thread_session()) {
             // `y` in the middle of a run of three groups reads the next one;
             // in the last group it returns to the newsgroup selector.
-            for (remaining, expected) in
-                [(2, AfterGroup::NextGroup), (0, AfterGroup::GroupSelector)]
-            {
+            for (index, expected) in [(0, AfterGroup::ReadGroup), (2, AfterGroup::GroupSelector)] {
                 let mut data = thread_session();
                 let mut reader = before.clone();
                 let CatchUpStep::Exit(exit) = answer(&mut reader, &mut data, 'y') else {
                     panic!("{origin}: y should leave the group");
                 };
-                assert_eq!(after_group(exit, remaining), expected, "{origin}");
+                assert_eq!(after_group(exit, &mut run_at(index)), expected, "{origin}");
                 assert!([1, 10, 11, 12]
                     .iter()
                     .all(|n| data.is_read("comp.test", *n)));
@@ -2378,8 +2407,14 @@ mod tests {
         let cases = [
             (Threads, key(KeyCode::Esc), Op::Quit),
             (Article, key(KeyCode::Esc), Op::Quit),
-            (Threads, typed_key('q'), Op::FinishGroup),
-            (Article, typed_key('q'), Op::Quit),
+            (Threads, typed_key('q'), Op::ReturnToGroupSelector),
+            (Article, typed_key('q'), Op::ReturnToGroupSelector),
+            (Threads, typed_key('N'), Op::NextGroup),
+            (Threads, typed_key('P'), Op::PreviousGroup),
+            (Article, typed_key('N'), Op::Ignore),
+            (Article, typed_key('P'), Op::Ignore),
+            (Threads, typed_key('n'), toggle_key('n')),
+            (Threads, typed_key('p'), toggle_key('p')),
             (Threads, typed_key('c'), Op::CatchUp),
             (Article, typed_key('c'), Op::CatchUp),
             (Threads, typed_key('J'), Op::Junk),

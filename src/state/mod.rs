@@ -1,6 +1,7 @@
 pub mod article_navigation;
 pub mod group_command;
 pub mod group_selector;
+pub mod reading_run;
 pub mod selector_cursor;
 pub mod thread_hierarchy;
 pub mod thread_list;

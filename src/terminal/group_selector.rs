@@ -10,6 +10,7 @@ use crate::terminal::session::TerminalSession;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::queue;
 use crossterm::terminal::{self, Clear, ClearType};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,15 +253,33 @@ const LOADING_GROUP_LIST: &str = "Loading newsgroup list...";
 /// subscribed groups. A command that needs every group (`l`) uses
 /// `full_list`, calling `fetch_full_list` to fill it on first need; it stays
 /// filled for later calls. A fetch failure ends the selector with an error.
+///
+/// `marks` names the marked groups. They are shown marked on entry, and the
+/// marks shown are written back before the selector returns, so marks on
+/// groups not yet read survive a reading run.
 pub(crate) fn run_interactive_in_session(
     subscribed: &ActiveGroupList,
+    full_list: &mut Option<ActiveGroupList>,
+    fetch_full_list: impl FnMut() -> Result<ActiveGroupList, String>,
+    newsrc: &NewsrcState,
+    marks: &mut BTreeSet<String>,
+    terminal: &mut TerminalSession,
+) -> io::Result<GroupSelectorExit> {
+    let mut groups = GroupSelector::from_active(subscribed, newsrc);
+    groups.restore_marks(marks);
+    let mut screen = GroupSelectorScreen::new(groups, newsrc);
+    let exit = run_screen(&mut screen, full_list, fetch_full_list, newsrc, terminal);
+    *marks = screen.groups.marked_names();
+    exit
+}
+
+fn run_screen(
+    screen: &mut GroupSelectorScreen,
     full_list: &mut Option<ActiveGroupList>,
     mut fetch_full_list: impl FnMut() -> Result<ActiveGroupList, String>,
     newsrc: &NewsrcState,
     terminal: &mut TerminalSession,
 ) -> io::Result<GroupSelectorExit> {
-    let mut screen =
-        GroupSelectorScreen::new(GroupSelector::from_active(subscribed, newsrc), newsrc);
     // Built from `full_list` the first time a command needs it.
     let mut all_groups: Option<GroupSelector> = None;
     let no_groups = GroupSelector::default();
@@ -273,16 +292,9 @@ pub(crate) fn run_interactive_in_session(
                 Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) => {
                     let pages = group_pages(&screen.groups, height);
                     screen.fit_cursor(&pages);
-                    render_group_list(
-                        &mut terminal.output,
-                        &screen,
-                        newsrc,
-                        &pages,
-                        width,
-                        height,
-                    )?;
+                    render_group_list(&mut terminal.output, screen, newsrc, &pages, width, height)?;
                     if let Some(line) = mode.prompt_line() {
-                        let row = current_prompt_row(&mut screen, height);
+                        let row = current_prompt_row(screen, height);
                         group_command::render_line_at(&mut terminal.output, row, &line, width)?;
                     }
                 }
@@ -307,7 +319,7 @@ pub(crate) fn run_interactive_in_session(
                 match prompt.apply(group_command::prompt_operation_for_key(key)) {
                     PromptStep::Editing => {
                         let (width, height) = terminal::size()?;
-                        let row = current_prompt_row(&mut screen, height);
+                        let row = current_prompt_row(screen, height);
                         group_command::render_line_at(
                             &mut terminal.output,
                             row,
@@ -317,7 +329,7 @@ pub(crate) fn run_interactive_in_session(
                     }
                     PromptStep::Run(command) => {
                         let (width, height) = terminal::size()?;
-                        let row = current_prompt_row(&mut screen, height);
+                        let row = current_prompt_row(screen, height);
                         let groups = if command.needs_full_list() {
                             let list = match full_list {
                                 Some(list) => list,
@@ -449,7 +461,7 @@ pub(crate) fn run_interactive_in_session(
             }
             GroupSelectorOperation::OpenCommandPrompt => {
                 let (width, height) = terminal::size()?;
-                let row = current_prompt_row(&mut screen, height);
+                let row = current_prompt_row(screen, height);
                 group_command::render_line_at(
                     &mut terminal.output,
                     row,
@@ -657,7 +669,15 @@ mod tests {
             operation_for_key(key(KeyCode::Esc)),
             GroupSelectorOperation::Quit
         );
-        assert_eq!(operation_for_key(key(KeyCode::Char('B'))), toggle_key('b'));
+        assert_eq!(operation_for_key(key(KeyCode::Char('b'))), toggle_key('b'));
+        // Letters match case-sensitively: uppercase selects nothing.
+        for letter in ['A', 'B', 'N', 'P'] {
+            assert_eq!(
+                operation_for_key(key(KeyCode::Char(letter))),
+                GroupSelectorOperation::Ignore,
+                "{letter:?}"
+            );
+        }
         // `c` is a reader command, so it never selects a group here either.
         for letter in ['c', 'C'] {
             assert_eq!(
@@ -766,7 +786,7 @@ mod tests {
             KeyCode::Char('d'),
             KeyCode::Char(']'),
             KeyCode::Char('.'),
-            KeyCode::Char('F'),
+            KeyCode::Char('f'),
             KeyCode::Up,
             KeyCode::Up,
             KeyCode::Char('.'),
@@ -1002,6 +1022,28 @@ mod tests {
             operation_for_key(key(KeyCode::Char('\\'))),
             GroupSelectorOperation::OpenCommandPrompt
         );
+    }
+
+    #[test]
+    fn restored_marks_are_drawn_on_their_rows() {
+        let newsrc = subscribed_newsrc(3);
+        let mut groups = groups(3);
+        groups.restore_marks(&BTreeSet::from(["group.01".to_owned()]));
+        let screen = GroupSelectorScreen::new(groups, &newsrc);
+        let pages = group_pages(&screen.groups, 10);
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 10).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        let line = |name: &str| {
+            rendered
+                .split("\r\n")
+                .find(|line| line.ends_with(name))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(line("group.00").starts_with("a "), "{rendered:?}");
+        assert!(line("group.01").starts_with("b+"), "{rendered:?}");
+        assert!(line("group.02").starts_with("d "), "{rendered:?}");
     }
 
     #[test]

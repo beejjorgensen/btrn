@@ -15,7 +15,9 @@ use nntp::active::{parse_active_groups, ActiveGroupList};
 use nntp::{GroupSelection, NamedActiveList, NntpSession};
 use persistence::newsrc::NewsrcState;
 use posting::PostingSettings;
+use state::reading_run::ReadingRun;
 use state::SessionState;
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
 use std::io;
@@ -361,6 +363,9 @@ fn run_group_selector(
     let mut terminal_session = TerminalSession::enter()
         .unwrap_or_else(|error| fail(format_args!("could not initialize terminal: {error}")));
     let mut deferred = Vec::new();
+    // Newsgroup-selector marks, kept between visits; a group's mark is
+    // cleared when it is entered.
+    let mut group_marks = BTreeSet::new();
     'run: loop {
         let selected_groups = match terminal::group_selector::run_interactive_in_session(
             &subscribed,
@@ -371,6 +376,7 @@ fn run_group_selector(
                 Ok(full)
             },
             &state.newsrc,
+            &mut group_marks,
             &mut terminal_session,
         ) {
             Ok(GroupSelectorExit::Read(selected_groups)) => selected_groups,
@@ -400,7 +406,13 @@ fn run_group_selector(
                 format_args!("newsgroup selector failed: {error}"),
             ),
         };
-        for (index, name) in selected_groups.iter().enumerate() {
+        let Some(mut run) = ReadingRun::new(selected_groups) else {
+            continue;
+        };
+        loop {
+            let name = run.current().to_owned();
+            let name = name.as_str();
+            group_marks.remove(name);
             if let Err(error) =
                 terminal::group_selector::render_loading_threads(&mut terminal_session.output, 0)
             {
@@ -455,10 +467,9 @@ fn run_group_selector(
                 Ok(reader_exit) => reader_exit,
                 Err(message) => fail_in_terminal(terminal_session, &deferred, message),
             };
-            let remaining = selected_groups.len() - index - 1;
-            match terminal::reader::after_group(reader_exit, remaining) {
+            match terminal::reader::after_group(reader_exit, &mut run) {
                 terminal::reader::AfterGroup::QuitApplication => break 'run,
-                terminal::reader::AfterGroup::NextGroup => {}
+                terminal::reader::AfterGroup::ReadGroup => {}
                 terminal::reader::AfterGroup::GroupSelector => break,
             }
         }
