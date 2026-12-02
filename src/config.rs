@@ -303,7 +303,7 @@ impl Config {
             overview_chunk_size: 1_000,
             newsgroup_sort_order: GroupSortKey::Natural,
             newsgroup_sort_direction: SortDirection::Forward,
-            text_width: 72,
+            text_width: 80,
         }
     }
 
@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(config.overview_chunk_size, 1_000);
         assert_eq!(config.newsgroup_sort_order, GroupSortKey::Natural);
         assert_eq!(config.newsgroup_sort_direction, SortDirection::Forward);
-        assert_eq!(config.text_width, 72);
+        assert_eq!(config.text_width, 80);
         assert_eq!(config.newsrc_path, PathBuf::from("/tmp/btrn-config/newsrc"));
     }
 
