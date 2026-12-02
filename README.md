@@ -63,6 +63,30 @@ Then launch with:
 cargo run -- news.eternal-september.org --interactive
 ```
 
+## Devcontainer
+
+Includes Claude. VS Code should be able to figure it out.
+
+### CLI Usage
+
+Starting the container:
+
+```
+devcontainer up --workspace-folder .
+```
+
+Force image rebuild:
+
+```
+devcontainer up --remove-existing-container --workspace-folder . --build-no-cache
+```
+
+Running Claude:
+
+```
+devcontainer exec --workspace-folder . claude
+```
+
 ## NNTP probe
 
 List groups using implicit TLS:
