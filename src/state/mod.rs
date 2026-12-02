@@ -197,6 +197,15 @@ impl SessionState {
         entry.read_ranges = caught_up_ranges(&entry.read_ranges, last_article);
         Ok(())
     }
+
+    /// Unsubscribes from `group` with [`NewsrcState::unsubscribe`]: its newsrc
+    /// entry is marked `!`, keeping its read ranges, or a missing group is
+    /// added unsubscribed. Read state does not change.
+    pub fn unsubscribe(&mut self, group: &str) -> Result<(), StateError> {
+        validate_group_name(group)?;
+        self.newsrc.unsubscribe(group);
+        Ok(())
+    }
 }
 
 fn validate_group_name(group: &str) -> Result<(), StateError> {
@@ -411,6 +420,26 @@ mod tests {
         assert_eq!(state.newsrc.serialize(), "alt.new! 1-7\n");
         assert_eq!(
             state.catch_up("bad group", 7),
+            Err(StateError::InvalidGroupName)
+        );
+    }
+
+    #[test]
+    fn unsubscribing_marks_the_group_unsubscribed_without_changing_read_state() {
+        let mut state = SessionState::default();
+        state.newsrc = NewsrcState::parse("alt.test: 1-5,7-8\nother.test: 1\n").state;
+        state.unsubscribe("alt.test").unwrap();
+        assert_eq!(
+            state.newsrc.serialize(),
+            "alt.test! 1-5,7-8\nother.test: 1\n"
+        );
+        state.unsubscribe("alt.new").unwrap();
+        assert_eq!(
+            state.newsrc.serialize(),
+            "alt.test! 1-5,7-8\nother.test: 1\nalt.new! \n"
+        );
+        assert_eq!(
+            state.unsubscribe("bad group"),
             Err(StateError::InvalidGroupName)
         );
     }

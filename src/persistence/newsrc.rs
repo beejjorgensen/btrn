@@ -258,6 +258,23 @@ impl NewsrcState {
         }
     }
 
+    /// Marks `group` (matched exactly) unsubscribed, keeping its read ranges
+    /// and position, or appends it with none. Returns whether anything
+    /// changed; an already unsubscribed group is left alone.
+    pub fn unsubscribe(&mut self, group: &str) -> bool {
+        match self.entry_mut(group) {
+            Some(entry) if !entry.subscribed => false,
+            Some(entry) => {
+                entry.subscribed = false;
+                true
+            }
+            None => {
+                self.entry_or_insert(group, false);
+                true
+            }
+        }
+    }
+
     /// [`subscribe`](Self::subscribe), then saves to `path` with
     /// [`write_atomic`](Self::write_atomic). Nothing is written when the group
     /// was already subscribed, and `self` changes only after a successful
@@ -587,6 +604,42 @@ mod tests {
         assert_eq!(
             state.serialize(),
             "example.news.extra! 1\nExample.News! 2\nexample! 3\nexample.news: \n"
+        );
+    }
+
+    #[test]
+    fn unsubscribe_flips_subscribed_groups_keeping_ranges_and_position() {
+        let mut state = NewsrcState::parse("a.test: 1\nalt.test: 1-5,7-8\nz.test: 2\n").state;
+        assert!(state.unsubscribe("alt.test"));
+        assert_eq!(
+            state.serialize(),
+            "a.test: 1\nalt.test! 1-5,7-8\nz.test: 2\n"
+        );
+    }
+
+    #[test]
+    fn unsubscribe_leaves_unsubscribed_groups_unchanged() {
+        let mut state = NewsrcState::parse("alt.test! 1-3\n").state;
+        let before = state.clone();
+        assert!(!state.unsubscribe("alt.test"));
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn unsubscribe_adds_missing_groups_as_unsubscribed() {
+        let mut state = NewsrcState::parse("other.news: 5\n").state;
+        assert!(state.unsubscribe("new.news"));
+        assert_eq!(state.serialize(), "other.news: 5\nnew.news! \n");
+    }
+
+    #[test]
+    fn unsubscribe_matches_group_names_exactly() {
+        let mut state =
+            NewsrcState::parse("alt.test.extra: 1\nAlt.Test: 2\nalt: 3\nalt.test: 4\n").state;
+        assert!(state.unsubscribe("alt.test"));
+        assert_eq!(
+            state.serialize(),
+            "alt.test.extra: 1\nAlt.Test: 2\nalt: 3\nalt.test! 4\n"
         );
     }
 

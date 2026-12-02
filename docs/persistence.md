@@ -165,3 +165,23 @@ directory. The in-memory state is replaced only after the write succeeds. An
 already subscribed group causes no write at all. Like every save, the write
 regenerates the whole file from `NewsrcState`: entries in file order,
 normalized ranges, and no comments or malformed lines.
+
+### Unsubscribing — Implemented
+
+`NewsrcState::unsubscribe` marks a group unsubscribed, matching its name
+exactly and case-sensitively. The entry is never removed:
+
+* a `group:` entry becomes `group!`, keeping its read ranges and position;
+* a `group!` entry is unchanged;
+* a group with no entry gets a new `group! ` entry with no read ranges,
+  added at the end.
+
+`SessionState::unsubscribe` applies it for the article view's `u` key (see
+[screens.md](./screens.md#article-view--implemented)); it changes no read
+ranges. The newsrc is saved when the group's reader returns, as after any
+other reading. For example, a group saved as `alt.test: 1-5,7` before
+article 8 is shown and `u` is pressed is saved as:
+
+```text
+alt.test! 1-5,7-8
+```

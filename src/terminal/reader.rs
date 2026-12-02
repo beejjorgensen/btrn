@@ -78,6 +78,9 @@ pub enum ReaderOperation {
     /// `,` in the article view: mark the current article and its replies
     /// read, then go to the next unread article in the thread or reading run.
     CatchUpSubtree,
+    /// `u` in the article view: unsubscribe from the group, then leave it as
+    /// `N` on the thread selector does.
+    Unsubscribe,
     /// Ctrl-C: exit the program from any screen.
     Interrupt,
     Ignore,
@@ -106,6 +109,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Char('p')) => ReaderOperation::PreviousUnreadArticle,
         (ReaderScreen::Article, KeyCode::Backspace) => ReaderOperation::CloseArticle,
         (ReaderScreen::Article, KeyCode::Char(',')) => ReaderOperation::CatchUpSubtree,
+        (ReaderScreen::Article, KeyCode::Char('u')) => ReaderOperation::Unsubscribe,
         (ReaderScreen::Article, KeyCode::Char('r'))
             if key.modifiers.contains(KeyModifiers::CONTROL) =>
         {
@@ -140,7 +144,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
 pub(crate) enum ReaderExit {
     /// `q`: end the reading run.
     GroupSelector,
-    /// `N`, or `y` at the catch-up question.
+    /// `N`, `y` at the catch-up question, or `u` in the article view.
     NextGroup,
     /// `P`.
     PreviousGroup,
@@ -729,6 +733,15 @@ impl ReaderState {
         }
     }
 
+    /// `u` in the article view: unsubscribes from the group, leaving its read
+    /// state as it is, and leaves the group as `N` does.
+    fn unsubscribe(&self, state: &mut SessionState) -> Result<ReaderExit, ReaderStateError> {
+        state
+            .unsubscribe(&self.threads.group_name)
+            .map_err(ReaderStateError::State)?;
+        Ok(ReaderExit::NextGroup)
+    }
+
     /// `J` in the article view: marks the whole current thread read, then
     /// opens the next thread in the reading run or, after the last one,
     /// returns to the thread selector without the junked thread.
@@ -1074,6 +1087,9 @@ pub(crate) fn run_interactive_in_session(
                     redraw = true;
                 }
             },
+            ReaderOperation::Unsubscribe => {
+                return reader_state.unsubscribe(state).map_err(ReaderError::State);
+            }
             ReaderOperation::Interrupt => return Ok(ReaderExit::QuitApplication),
             ReaderOperation::Redraw => redraw = true,
             ReaderOperation::RestartArticle(header_mode) => {
@@ -2270,6 +2286,39 @@ mod tests {
     }
 
     #[test]
+    fn u_unsubscribes_from_either_article_prompt_and_moves_to_the_next_group() {
+        let origins = catch_up_origins(&thread_session());
+        for (origin, reader) in origins
+            .into_iter()
+            .filter(|(origin, _)| *origin != "threads")
+        {
+            assert_eq!(reader.screen(), ReaderScreen::Article, "{origin}");
+            let mut data = thread_session();
+            data.newsrc = crate::persistence::newsrc::NewsrcState::parse(
+                "a.test: 1\ncomp.test: 1-5,7-10\nz.test: 2\n",
+            )
+            .state;
+            let read_before: Vec<bool> = (1..=40)
+                .map(|number| data.is_read("comp.test", number))
+                .collect();
+            assert_eq!(
+                reader.unsubscribe(&mut data),
+                Ok(ReaderExit::NextGroup),
+                "{origin}"
+            );
+            assert_eq!(
+                data.newsrc.serialize(),
+                "a.test: 1\ncomp.test! 1-5,7-10\nz.test: 2\n",
+                "{origin}"
+            );
+            let read_after: Vec<bool> = (1..=40)
+                .map(|number| data.is_read("comp.test", number))
+                .collect();
+            assert_eq!(read_after, read_before, "{origin}");
+        }
+    }
+
+    #[test]
     fn no_and_esc_return_to_the_prior_screen_without_marking_read() {
         let data = thread_session();
         for code in [KeyCode::Char('n'), KeyCode::Esc] {
@@ -2430,6 +2479,8 @@ mod tests {
             (Threads, typed_key('N'), Op::NextGroup),
             (Threads, typed_key('P'), Op::PreviousGroup),
             (Article, typed_key('N'), Op::Ignore),
+            (Article, typed_key('u'), Op::Unsubscribe),
+            (Threads, typed_key('u'), toggle_key('u')),
             (Article, typed_key('P'), Op::Ignore),
             (Threads, typed_key('n'), toggle_key('n')),
             (Threads, typed_key('p'), toggle_key('p')),

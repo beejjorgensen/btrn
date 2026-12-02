@@ -434,7 +434,8 @@ groups chosen there (the marked groups, or every group shown when none are
 marked), in display order. That list is fixed for the whole run: `N` and `P`
 move through it even to groups already read and no longer marked, and they
 do not wrap. The run ends at `q`, or when `N` or `P` would move past either
-end; the newsgroup selector is then shown. Opened with `--interactive
+end; the newsgroup selector is then shown. A group unsubscribed with `u`
+during the run stays in it, and `P` can still reach it. Opened with `--interactive
 --group`, there is no run and every way out of the group exits the program
 after saving newsrc.
 
@@ -616,6 +617,14 @@ Keys:
   thread in the reading run that has one, skipping fully read threads, or
   return to the thread selector. Unlike `J` it leaves the rest of the thread
   unread, and unlike `n` it marks articles read and skips fully read threads.
+* `u`: unsubscribe from the newsgroup, at the `--MORE--` prompt or the
+  end-of-article prompt, without asking: mark it `!` in newsrc (see
+  [unsubscribing](./persistence.md#unsubscribing--implemented)), marking no
+  further articles read, then leave the group as `N` on the thread selector
+  does: read the next group in the reading run, or, after the last one, show
+  the newsgroup selector, which no longer lists the group. Opened with
+  `--interactive --group`, the program exits after saving newsrc. On the
+  thread and newsgroup selectors `u` is a row letter, not this command.
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))
 * `f`: post a followup without quoting this article, or start a new thread in
   this group (see [posting.md](./posting.md#followup-without-quoting--implemented))
