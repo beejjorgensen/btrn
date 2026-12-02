@@ -3,7 +3,7 @@ use crate::state::thread_hierarchy::{
     HierarchyGrid, HierarchyRow, HIERARCHY_HEIGHT, HIERARCHY_WIDTH,
 };
 use crate::state::{SessionState, StateError};
-use crate::terminal::selector;
+use crate::terminal::{selector, wrap};
 use crossterm::{
     cursor::MoveTo,
     queue,
@@ -33,6 +33,44 @@ pub struct ArticleViewContext<'a> {
     /// The group's highest server article number, from `GROUP`.
     pub group_last_article: u64,
     pub header_mode: HeaderMode,
+    /// The configured `text_width`: body lines wrap at this many columns, or
+    /// at the terminal width when that is narrower.
+    pub text_width: usize,
+}
+
+impl ArticleViewContext<'_> {
+    /// The column body lines wrap at on a terminal `width` columns wide.
+    fn body_width(&self, width: u16) -> usize {
+        self.text_width.min(usize::from(width)).max(1)
+    }
+}
+
+/// How a header's rows break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderBreak {
+    /// At the column, wherever that falls.
+    Column,
+    /// At word boundaries ([`wrap::word_break`]), except within the first
+    /// `label` characters, such as `Subject: ` or `[N] `. With no other
+    /// space to break at, a row breaks at the column.
+    Words { label: usize },
+}
+
+/// One header line as shown, before it is fitted to rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeaderLine {
+    text: String,
+    /// The Subject header, which wraps at word boundaries wherever it is.
+    is_subject: bool,
+}
+
+impl HeaderLine {
+    fn other(text: String) -> Self {
+        Self {
+            text,
+            is_subject: false,
+        }
+    }
 }
 
 /// Which article headers the view shows.
@@ -61,15 +99,16 @@ impl ArticleLayout {
     pub fn new(context: &ArticleViewContext<'_>, article: &DecodedArticle, width: u16) -> Self {
         let mut rows = vec![selector::fit_terminal_line(&top_line(context), width)];
         for line in header_lines(article, None, context.header_mode) {
-            match context.header_mode {
-                HeaderMode::Filtered => rows.push(selector::fit_terminal_line(&line, width)),
-                HeaderMode::All => {
-                    rows.extend(wrap_header(&line, rows.len(), |_| usize::from(width)))
-                }
-            }
+            rows.extend(header_rows(
+                &line,
+                context.header_mode,
+                rows.len(),
+                0,
+                |_| usize::from(width),
+            ));
         }
         rows.push(String::new());
-        rows.extend(display_body_lines(article, width));
+        rows.extend(display_body_lines(article, context.body_width(width)));
         Self {
             rows,
             hierarchy: Vec::new(),
@@ -95,7 +134,7 @@ impl ArticleLayout {
         };
         let row_width = |row: usize| if row < HIERARCHY_HEIGHT { narrow } else { full };
 
-        let mut lines = vec![top_line(context)];
+        let mut lines = vec![HeaderLine::other(top_line(context))];
         lines.extend(header_lines(
             article,
             hierarchy.current_subject_index(),
@@ -103,18 +142,20 @@ impl ArticleLayout {
         ));
         let mut rows: Vec<String> = Vec::new();
         for line in &lines {
-            if rows.len() < HIERARCHY_HEIGHT || context.header_mode == HeaderMode::All {
-                rows.extend(wrap_header(line, rows.len(), row_width));
-            } else {
-                rows.push(selector::fit_terminal_line(line, width));
-            }
+            rows.extend(header_rows(
+                line,
+                context.header_mode,
+                rows.len(),
+                HIERARCHY_HEIGHT,
+                row_width,
+            ));
         }
         rows.push(String::new());
         // Keep body text out of the window's rows when headers are few.
         while rows.len() < HIERARCHY_HEIGHT {
             rows.push(String::new());
         }
-        rows.extend(display_body_lines(article, width));
+        rows.extend(display_body_lines(article, context.body_width(width)));
         Self {
             rows,
             hierarchy: hierarchy.window(HIERARCHY_WIDTH, HIERARCHY_HEIGHT),
@@ -159,15 +200,53 @@ impl ArticleLayout {
     }
 }
 
+/// The display rows of one header line starting on display row `start_row`,
+/// where row `row` is `row_width(row)` characters wide:
+///
+/// * the Subject wraps at word boundaries, falling back to a break at the
+///   column when it has no space to break at;
+/// * after `v` every other header wraps at the column;
+/// * otherwise a header starting within the first `wrapping_rows` rows (the
+///   rows beside the thread window) wraps at the column, and any other is
+///   truncated to one row.
+fn header_rows(
+    line: &HeaderLine,
+    mode: HeaderMode,
+    start_row: usize,
+    wrapping_rows: usize,
+    row_width: impl Fn(usize) -> usize,
+) -> Vec<String> {
+    if line.is_subject {
+        let label = line.text.chars().position(|character| character == ' ');
+        let label = label.map_or(0, |space| space + 1);
+        wrap_header(
+            &line.text,
+            start_row,
+            row_width,
+            HeaderBreak::Words { label },
+        )
+    } else if mode == HeaderMode::All || start_row < wrapping_rows {
+        wrap_header(&line.text, start_row, row_width, HeaderBreak::Column)
+    } else {
+        let width = u16::try_from(row_width(start_row)).unwrap_or(u16::MAX);
+        vec![selector::fit_terminal_line(&line.text, width)]
+    }
+}
+
 /// Wraps a header beginning on display row `start_row` so each row fits
-/// `row_width(row)` characters. Continuation rows begin with `+   `. Control
-/// characters are shown as U+FFFD.
+/// `row_width(row)` characters, breaking rows as `breaks` says. Continuation
+/// rows begin with `+   `. Control characters are shown as U+FFFD.
 pub fn wrap_header(
     line: &str,
     start_row: usize,
     row_width: impl Fn(usize) -> usize,
+    breaks: HeaderBreak,
 ) -> Vec<String> {
-    let mut remaining = line.chars().map(selector::printable_char).peekable();
+    let characters = line
+        .chars()
+        .map(selector::printable_char)
+        .collect::<Vec<_>>();
+    let mut remaining = characters.as_slice();
     let mut rows = Vec::new();
     let mut row = start_row;
     loop {
@@ -184,9 +263,18 @@ pub fn wrap_header(
         } else {
             row_width(row).max(1)
         };
-        text.extend(remaining.by_ref().take(capacity));
+        let (end, next) = match breaks {
+            HeaderBreak::Column => wrap::hard_break(remaining, capacity),
+            // The label is only at the start of the first row.
+            HeaderBreak::Words { label } if !continuation => {
+                wrap::word_break_from(remaining, capacity, label)
+            }
+            HeaderBreak::Words { .. } => wrap::word_break(remaining, capacity),
+        };
+        text.extend(&remaining[..end]);
         rows.push(text);
-        if remaining.peek().is_none() {
+        remaining = &remaining[next..];
+        if remaining.is_empty() {
             return rows;
         }
         row += 1;
@@ -202,12 +290,15 @@ fn header_lines(
     article: &DecodedArticle,
     subject_index: Option<usize>,
     mode: HeaderMode,
-) -> Vec<String> {
+) -> Vec<HeaderLine> {
     if mode == HeaderMode::All {
         return article
             .headers
             .iter()
-            .map(|header| format!("{}: {}", header.name, header.value.replace('\t', " ")))
+            .map(|header| HeaderLine {
+                text: format!("{}: {}", header.name, header.value.replace('\t', " ")),
+                is_subject: header.name.eq_ignore_ascii_case("Subject"),
+            })
             .collect();
     }
     let header = |name: &str| {
@@ -220,9 +311,12 @@ fn header_lines(
     let mut lines = DISPLAYED_HEADERS
         .iter()
         .filter_map(|name| {
-            header(name).map(|value| match subject_index {
-                Some(index) if *name == "Subject" => format!("[{index}] {value}"),
-                _ => format!("{name}: {value}"),
+            header(name).map(|value| HeaderLine {
+                text: match subject_index {
+                    Some(index) if *name == "Subject" => format!("[{index}] {value}"),
+                    _ => format!("{name}: {value}"),
+                },
+                is_subject: *name == "Subject",
             })
         })
         .collect::<Vec<_>>();
@@ -233,14 +327,14 @@ fn header_lines(
             article.body.split('\n').count().to_string()
         }
     });
-    lines.push(format!("Lines: {line_count}"));
+    lines.push(HeaderLine::other(format!("Lines: {line_count}")));
     lines
 }
 
 /// The body rows, or, when decoding produced no text because the article
 /// has no displayable part, one bracketed row per reason so the article is
 /// not mistaken for an empty one.
-fn display_body_lines(article: &DecodedArticle, width: u16) -> Vec<String> {
+fn display_body_lines(article: &DecodedArticle, width: usize) -> Vec<String> {
     if !article.body.is_empty() {
         return body_lines(&article.body, width);
     }
@@ -260,37 +354,27 @@ fn display_body_lines(article: &DecodedArticle, width: u16) -> Vec<String> {
         .collect()
 }
 
-/// Splits a decoded body into terminal rows: tabs expand to 8-column stops,
-/// control characters become U+FFFD, and long lines wrap at `width`.
-pub fn body_lines(body: &str, width: u16) -> Vec<String> {
+/// Splits a decoded body into terminal rows: tabs expand to 8-column stops
+/// counted from the start of the line, control characters become U+FFFD,
+/// and long lines wrap at word boundaries within `width` columns (see
+/// [`wrap::word_break`]). Quoted lines wrap like any other.
+pub fn body_lines(body: &str, width: usize) -> Vec<String> {
     if body.is_empty() {
         return Vec::new();
     }
-    let width = usize::from(width).max(1);
     let mut rows = Vec::new();
     for line in body.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let mut row = String::new();
-        let mut columns = 0;
-        let mut push = |row: &mut String, columns: &mut usize, character: char| {
-            if *columns == width {
-                rows.push(std::mem::take(row));
-                *columns = 0;
-            }
-            row.push(character);
-            *columns += 1;
-        };
+        let mut characters = Vec::with_capacity(line.len());
         for character in line.chars() {
             if character == '\t' {
-                let spaces = TAB_STOP - columns % TAB_STOP;
-                for _ in 0..spaces {
-                    push(&mut row, &mut columns, ' ');
-                }
+                let spaces = TAB_STOP - characters.len() % TAB_STOP;
+                characters.extend(std::iter::repeat_n(' ', spaces));
             } else {
-                push(&mut row, &mut columns, selector::printable_char(character));
+                characters.push(selector::printable_char(character));
             }
         }
-        rows.push(row);
+        rows.extend(wrap::wrap_words(&characters, width));
     }
     rows
 }
@@ -484,7 +568,13 @@ mod tests {
             more_unread: 3,
             group_last_article: 42,
             header_mode: HeaderMode::Filtered,
+            text_width: 72,
         }
+    }
+
+    /// The text of header lines, for comparing with expected strings.
+    fn texts(lines: Vec<HeaderLine>) -> Vec<String> {
+        lines.into_iter().map(|line| line.text).collect()
     }
 
     fn numbered_body(lines: usize) -> String {
@@ -566,8 +656,13 @@ mod tests {
             ],
             "body",
         );
+        let lines = header_lines(&article, None, HeaderMode::Filtered);
         assert_eq!(
-            header_lines(&article, None, HeaderMode::Filtered),
+            lines.iter().map(|line| line.is_subject).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            texts(lines),
             [
                 "From: Someone <someone@example.com>",
                 "Subject: Re: topic",
@@ -580,15 +675,15 @@ mod tests {
     #[test]
     fn counts_body_lines_when_lines_header_is_absent() {
         assert_eq!(
-            header_lines(
+            texts(header_lines(
                 &article(&[("Subject", "s")], "a\nb\nc"),
                 None,
                 HeaderMode::Filtered
-            ),
+            )),
             ["Subject: s", "Lines: 3"]
         );
         assert_eq!(
-            header_lines(&article(&[], ""), None, HeaderMode::Filtered),
+            texts(header_lines(&article(&[], ""), None, HeaderMode::Filtered)),
             ["Lines: 0"]
         );
     }
@@ -604,6 +699,49 @@ mod tests {
         );
         assert_eq!(body_lines("a\n\nb", 80), ["a", "", "b"]);
         assert!(body_lines("", 80).is_empty());
+    }
+
+    #[test]
+    fn body_rows_wrap_at_word_boundaries() {
+        assert_eq!(
+            body_lines("one two three\n>>quoted words here", 9),
+            ["one two", "three", ">>quoted", "words", "here"]
+        );
+        // Tabs expand from the start of the line before wrapping, so the
+        // expanded spaces are a break point like any other.
+        assert_eq!(body_lines("ab\tcdefgh", 9), ["ab", "cdefgh"]);
+        assert_eq!(body_lines("x ".repeat(3).trim_end(), 80), ["x x x"]);
+    }
+
+    #[test]
+    fn body_wraps_at_text_width_or_the_terminal_width_if_narrower() {
+        let body = ["word"; 30].join(" ");
+        let rows = |text_width, width| {
+            let context = ArticleViewContext {
+                text_width,
+                ..context("comp.test")
+            };
+            let layout = ArticleLayout::new(&context, &article(&[], &body), width);
+            let blank = layout.rows().iter().position(String::is_empty).unwrap();
+            layout.rows()[blank + 1..].to_vec()
+        };
+        let longest = |rows: &[String]| rows.iter().map(|row| row.chars().count()).max();
+
+        // 72 by default on a wide terminal: 14 words and 13 spaces is 69.
+        let wide = rows(72, 120);
+        assert_eq!(longest(&wide), Some(69));
+        assert_eq!(wide.len(), 3);
+        // A narrower terminal wins over text_width.
+        assert_eq!(longest(&rows(72, 40)), Some(39));
+        // A smaller text_width wins over the terminal.
+        assert_eq!(longest(&rows(20, 120)), Some(19));
+        // The thread window leaves the body at full width.
+        let state = hierarchy_session();
+        let grid = build_hierarchy(&state, "comp.test", 1, 9, Some(1)).unwrap();
+        let layout =
+            ArticleLayout::with_hierarchy(&context("comp.test"), &article(&[], &body), &grid, 120);
+        let blank = layout.rows().iter().rposition(String::is_empty).unwrap();
+        assert_eq!(longest(&layout.rows()[blank + 1..]), Some(69));
     }
 
     fn numbered_layout() -> ArticleLayout {
@@ -646,17 +784,137 @@ mod tests {
     }
 
     #[test]
-    fn long_header_lines_are_truncated_to_one_row() {
+    fn long_filtered_headers_are_truncated_but_the_subject_wraps_at_words() {
         let layout = ArticleLayout::new(
             &context("comp.test"),
-            &article(&[("Subject", "a very long subject line")], "body"),
-            12,
+            &article(
+                &[
+                    ("From", "someone@example.invalid"),
+                    ("Subject", "a very long subject line"),
+                ],
+                "body",
+            ),
+            16,
         );
-        let subject = &layout.rows()[1];
-        assert!(subject.starts_with("Subject: "));
-        assert!(subject.ends_with('…'));
-        assert!(subject.chars().count() <= 12);
-        assert_eq!(layout.rows().len(), 5);
+        assert_eq!(
+            layout.rows()[1..7],
+            [
+                "From: someone@e…",
+                "Subject: a very",
+                "+   long subject",
+                "+   line",
+                "Lines: 1",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_subject_wraps_at_words_after_v_and_beside_the_thread_window() {
+        let article = article(
+            &[
+                ("Subject", "one two three four five six"),
+                ("X-Long", "abcdefghijklmnopqrstuvwxyz"),
+            ],
+            "body",
+        );
+        let layout = ArticleLayout::new(&verbose("comp.test"), &article, 16);
+        assert_eq!(
+            layout.rows()[1..7],
+            [
+                "Subject: one two",
+                "+   three four",
+                "+   five six",
+                // Other headers still wrap at the column.
+                "X-Long: abcdefgh",
+                "+   ijklmnopqrst",
+                "+   uvwxyz",
+            ]
+        );
+
+        // 46 columns leave 20 for headers beside the window; the top line
+        // wraps there too.
+        let layout = hierarchy_layout(&article, 46);
+        assert_eq!(
+            layout.rows()[1..5],
+            [
+                "+   )",
+                "[1] one two three",
+                "+   four five six",
+                "Lines: 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subject_below_the_window_rows_wraps_at_the_full_width() {
+        let article = article(
+            &[
+                ("From", "a"),
+                ("Date", "b"),
+                ("Lines", "1"),
+                ("Subject", "one two three four five six seven"),
+            ],
+            "body",
+        );
+        // Ten long `v`-mode headers push the Subject below the window.
+        let mut headers = (0..10)
+            .map(|index| (format!("X-{index}"), "v".repeat(30)))
+            .collect::<Vec<_>>();
+        headers.push((
+            "Subject".to_owned(),
+            "one two three four five six seven eight nine".to_owned(),
+        ));
+        let verbose_article = super::tests::article(
+            &headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            "body",
+        );
+        let state = hierarchy_session();
+        let grid = build_hierarchy(&state, "comp.test", 1, 9, Some(1)).unwrap();
+        let layout =
+            ArticleLayout::with_hierarchy(&verbose("comp.test"), &verbose_article, &grid, 46);
+        let subject = layout
+            .rows()
+            .iter()
+            .position(|row| row.starts_with("Subject:"))
+            .unwrap();
+        assert!(subject >= HIERARCHY_HEIGHT);
+        assert_eq!(
+            layout.rows()[subject..subject + 2],
+            [
+                "Subject: one two three four five six seven",
+                "+   eight nine"
+            ]
+        );
+        // Filtered headers below the window rows are truncated, but the
+        // Subject still wraps.
+        let layout = ArticleLayout::new(&context("comp.test"), &article, 20);
+        assert_eq!(
+            layout.rows()[1..6],
+            [
+                "From: a",
+                "Subject: one two",
+                "+   three four five",
+                "+   six seven",
+                "Date: b",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subject_with_no_space_to_break_at_wraps_at_the_column() {
+        let layout = ArticleLayout::new(
+            &context("comp.test"),
+            &article(&[("Subject", "abcdefghijklmnopqrstuvwxyz")], "body"),
+            16,
+        );
+        assert_eq!(
+            layout.rows()[1..4],
+            ["Subject: abcdefg", "+   hijklmnopqrs", "+   tuvwxyz"]
+        );
     }
 
     #[test]
@@ -883,27 +1141,85 @@ mod tests {
 
     #[test]
     fn header_that_fits_is_not_wrapped() {
-        assert_eq!(wrap_header("Lines: 3", 0, |_| 20), ["Lines: 3"]);
+        assert_eq!(
+            wrap_header("Lines: 3", 0, |_| 20, HeaderBreak::Column),
+            ["Lines: 3"]
+        );
+        assert_eq!(
+            wrap_header("Lines: 3", 0, |_| 20, HeaderBreak::Words { label: 9 }),
+            ["Lines: 3"]
+        );
     }
 
     #[test]
     fn long_header_wraps_with_continuation_prefix() {
         assert_eq!(
-            wrap_header("Subject: abcdefghij", 0, |_| 12),
+            wrap_header("Subject: abcdefghij", 0, |_| 12, HeaderBreak::Column),
             ["Subject: abc", "+   defghij"]
         );
         assert_eq!(
-            wrap_header("0123456789abcdefghij", 2, |_| 8),
+            wrap_header("0123456789abcdefghij", 2, |_| 8, HeaderBreak::Column),
             ["01234567", "+   89ab", "+   cdef", "+   ghij"]
         );
-        assert_eq!(wrap_header("a\u{7}b", 0, |_| 10), ["a\u{fffd}b"]);
+        assert_eq!(
+            wrap_header("a\u{7}b", 0, |_| 10, HeaderBreak::Column),
+            ["a\u{fffd}b"]
+        );
+    }
+
+    #[test]
+    fn word_wrapped_header_breaks_at_spaces_and_keeps_the_prefix() {
+        assert_eq!(
+            wrap_header(
+                "Subject: one two   three four",
+                0,
+                |_| 16,
+                HeaderBreak::Words { label: 9 }
+            ),
+            ["Subject: one two", "+   three four"]
+        );
+        // Continuation rows have four fewer columns for text.
+        assert_eq!(
+            wrap_header(
+                "Subject: aaaa bbbb cccc dddd",
+                0,
+                |_| 13,
+                HeaderBreak::Words { label: 9 }
+            ),
+            ["Subject: aaaa", "+   bbbb cccc", "+   dddd"]
+        );
+        // The label's space is not a break point, so with no other space
+        // the row breaks at the column.
+        assert_eq!(
+            wrap_header(
+                "Subject: abcdefghij",
+                0,
+                |_| 12,
+                HeaderBreak::Words { label: 9 }
+            ),
+            ["Subject: abc", "+   defghij"]
+        );
+        assert_eq!(
+            wrap_header(
+                "[12] abcdefgh ij",
+                0,
+                |_| 12,
+                HeaderBreak::Words { label: 5 }
+            ),
+            ["[12] abcdefg", "+   h ij"]
+        );
     }
 
     #[test]
     fn wrapped_header_widens_once_past_the_window_rows() {
         let row_width = |row: usize| if row < HIERARCHY_HEIGHT { 6 } else { 40 };
         assert_eq!(
-            wrap_header("abcdefghijklmnopqrstuvwxyz", 4, row_width),
+            wrap_header(
+                "abcdefghijklmnopqrstuvwxyz",
+                4,
+                row_width,
+                HeaderBreak::Column
+            ),
             ["abcdef", "+   gh", "+   ijklmnopqrstuvwxyz"]
         );
     }

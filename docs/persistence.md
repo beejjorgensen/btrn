@@ -37,6 +37,9 @@ Status labels are defined in the [documentation index](./README.md).
   Default: `"natural"`.
 * `newsgroup_sort_direction`: `"forward"` or `"reverse"`, applied to
   `newsgroup_sort_order`. Default: `"forward"`.
+* `text_width`: a positive integer, the column at which the article view
+  [wraps body lines](./screens.md#article-view--implemented) when the
+  terminal is wider. Default: `72`.
 
 How missing `display_name` or `display_email` values affect the `From:`
 line is specified in [posting.md](./posting.md).

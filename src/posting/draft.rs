@@ -459,6 +459,15 @@ mod tests {
         assert!(draft.text.ends_with("P wrote:\n>text\n>-- \n>sig\n"));
     }
 
+    #[test]
+    fn quoting_never_wraps_long_lines() {
+        // Wrapping happens only in the article view; a composition quotes
+        // each line whole.
+        let long = ["word"; 40].join(" ");
+        let draft = quoted_followup(&article(&[("From", "P")], &long), &full_identity());
+        assert!(draft.text.ends_with(&format!("P wrote:\n>{long}\n")));
+    }
+
     fn parent() -> DecodedArticle {
         article(
             &[

@@ -219,6 +219,8 @@ pub struct ReaderState {
     /// Headers shown for the current article; each new article starts
     /// filtered.
     header_mode: HeaderMode,
+    /// The configured `text_width` that article bodies wrap at.
+    text_width: usize,
 }
 
 /// A move through the thread window's graph from the current article.
@@ -300,7 +302,7 @@ impl std::fmt::Display for ReaderStateError {
 impl std::error::Error for ReaderStateError {}
 
 impl ReaderState {
-    pub fn new(mut threads: ThreadList, group_last_article: u64) -> Self {
+    pub fn new(mut threads: ThreadList, group_last_article: u64, text_width: usize) -> Self {
         threads.rows.retain(|row| row.unread_count > 0);
         Self {
             threads,
@@ -315,6 +317,7 @@ impl ReaderState {
             previous_article: None,
             notice: None,
             header_mode: HeaderMode::Filtered,
+            text_width,
         }
     }
 
@@ -651,6 +654,7 @@ impl ReaderState {
             more_unread: self.more_unread(state, article_number),
             group_last_article: self.group_last_article,
             header_mode: self.header_mode,
+            text_width: self.text_width,
         };
         let hierarchy = self.hierarchy(state, article_number);
         let layout = match &hierarchy {
@@ -1258,7 +1262,11 @@ mod tests {
     }
 
     fn reader_for(state: &SessionState) -> ReaderState {
-        ReaderState::new(ThreadList::from_session(state, "comp.test").unwrap(), 100)
+        ReaderState::new(
+            ThreadList::from_session(state, "comp.test").unwrap(),
+            100,
+            72,
+        )
     }
 
     #[test]

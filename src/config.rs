@@ -29,6 +29,9 @@ pub struct Config {
     /// The newsgroup selector's order when the program starts.
     pub newsgroup_sort_order: GroupSortKey,
     pub newsgroup_sort_direction: SortDirection,
+    /// Article bodies wrap at this column, or at the terminal width when
+    /// that is narrower.
+    pub text_width: usize,
 }
 
 pub struct Credentials {
@@ -98,7 +101,7 @@ fn on_line(line_number: Option<usize>) -> String {
 }
 
 /// Top-level keys accepted in `config.toml`; must match `ConfigFile`.
-const KNOWN_KEYS: [&str; 17] = [
+const KNOWN_KEYS: [&str; 18] = [
     "server",
     "port",
     "use_tls",
@@ -116,6 +119,7 @@ const KNOWN_KEYS: [&str; 17] = [
     "organization",
     "newsgroup_sort_order",
     "newsgroup_sort_direction",
+    "text_width",
 ];
 
 /// `newsgroup_sort_order` as written in `config.toml`.
@@ -212,6 +216,7 @@ struct ConfigFile {
     organization: Option<String>,
     newsgroup_sort_order: Option<SortOrderValue>,
     newsgroup_sort_direction: Option<SortDirectionValue>,
+    text_width: Option<NonZeroUsize>,
 }
 
 /// Classifies a `toml` error by category and line only. The crate's own
@@ -298,6 +303,7 @@ impl Config {
             overview_chunk_size: 1_000,
             newsgroup_sort_order: GroupSortKey::Natural,
             newsgroup_sort_direction: SortDirection::Forward,
+            text_width: 72,
         }
     }
 
@@ -354,6 +360,9 @@ impl Config {
         }
         if let Some(direction) = file.newsgroup_sort_direction {
             self.newsgroup_sort_direction = direction.into();
+        }
+        if let Some(width) = file.text_width {
+            self.text_width = width.get();
         }
         Ok(())
     }
@@ -423,6 +432,7 @@ mod tests {
         assert_eq!(config.overview_chunk_size, 1_000);
         assert_eq!(config.newsgroup_sort_order, GroupSortKey::Natural);
         assert_eq!(config.newsgroup_sort_direction, SortDirection::Forward);
+        assert_eq!(config.text_width, 72);
         assert_eq!(config.newsrc_path, PathBuf::from("/tmp/btrn-config/newsrc"));
     }
 
@@ -753,6 +763,31 @@ mod tests {
                 "{input:?}"
             );
         }
+    }
+
+    #[test]
+    fn parses_a_positive_text_width() {
+        assert_eq!(apply("text_width = 60").unwrap().text_width, 60);
+        assert_eq!(apply("text_width = 1").unwrap().text_width, 1);
+        for input in [
+            "server = \"news\"\ntext_width = 0",
+            "server = \"news\"\ntext_width = -5",
+            "server = \"news\"\ntext_width = \"72\"",
+        ] {
+            assert!(
+                matches!(
+                    apply(input),
+                    Err(ConfigError::InvalidValue {
+                        line_number: Some(2)
+                    })
+                ),
+                "{input:?}"
+            );
+        }
+        assert!(matches!(
+            apply("textwidth = 72"),
+            Err(ConfigError::UnknownKey { .. })
+        ));
     }
 
     #[test]

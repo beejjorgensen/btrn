@@ -7,6 +7,7 @@ mod selector;
 pub(crate) mod session;
 pub(crate) mod startup_status;
 mod thread_selector;
+mod wrap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 

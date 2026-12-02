@@ -527,9 +527,31 @@ following headers and body down, and a continuation below the window rows uses
 the full width. If the headers take fewer than 6 rows, blank rows pad the
 window area before the body. Terminals narrower than 46 columns omit the
 window and use the layout below.
-Other header rows are truncated to the terminal width. In the body, tabs expand to
-8-column stops, control characters are shown as U+FFFD, and long lines wrap at
-the terminal width. While more remains, the inverse prompt is
+The Subject header always wraps rather than being truncated, in both header
+modes and with or without the window, at the width available on each row. It
+wraps at word boundaries, as the body does below, with continuation rows
+prefixed with `+   `. The `Subject: ` or `[N] ` label is not a break point, so
+a subject with no space of its own breaks at the column instead. Other header
+rows are truncated to the terminal width, except where they wrap as described
+above, and those break at the column.
+
+In the body, tabs expand to 8-column stops counted from the start of the
+line, and control characters are shown as U+FFFD. Long lines wrap at the
+smaller of [`text_width`](./persistence.md#config--in-progress) (default 72)
+and the terminal width, counted in characters, not bytes:
+
+* A line breaks at the last run of spaces that starts within the wrap
+  column, and that whole run is dropped. A row may fill the column exactly.
+* Leading spaces are not a break point. A row with no other space to break
+  at breaks at the column, mid-word.
+* Spaces left at the end of a line add no row of their own.
+* Quoted lines (`>`) wrap like any other line. Continuation rows get no
+  quote marker.
+
+Wrapping is display-only. The article text is unchanged, and quoting it in a
+followup or composing a post never wraps it.
+
+While more remains, the inverse prompt is
 `--MORE--(NN%)`, where NN is the percentage of the display's rows shown
 through the current page. On the last page the prompt is
 `End of art N (of M) [npq]`, where M is the group's highest article number

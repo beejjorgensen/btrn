@@ -268,7 +268,11 @@ fn run_group(
     let mut state = load_session_state(config);
     if arguments.interactive {
         let loaded = load_threads(session, &mut state, &group, config, name);
-        let reader = terminal::reader::ReaderState::new(loaded.threads, group.last_article);
+        let reader = terminal::reader::ReaderState::new(
+            loaded.threads,
+            group.last_article,
+            config.text_width,
+        );
         let reader_result =
             terminal::reader::run_interactive(session, &mut state, reader, posting_settings);
         save_after_reader(&state, config, reader_result).unwrap_or_else(|message| fail(message));
@@ -333,6 +337,7 @@ fn present_one_article(
         more_unread,
         group_last_article: group.last_article,
         header_mode: Default::default(),
+        text_width: config.text_width,
     };
     let layout = terminal::article_view::ArticleLayout::new(&context, &decoded, width);
     let mut stdout = io::stdout().lock();
@@ -463,7 +468,11 @@ fn run_group_selector(
                 ),
             };
             deferred.extend(cli::ignored_rows_report(name, &loaded));
-            let reader = terminal::reader::ReaderState::new(loaded.threads, group.last_article);
+            let reader = terminal::reader::ReaderState::new(
+                loaded.threads,
+                group.last_article,
+                config.text_width,
+            );
             let reader_result = terminal::reader::run_interactive_in_session(
                 session,
                 &mut state,

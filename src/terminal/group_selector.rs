@@ -816,7 +816,10 @@ mod tests {
             )
             .unwrap();
         let threads = ThreadList::from_session(&state, "comp.test").unwrap();
-        (state, crate::terminal::reader::ReaderState::new(threads, 5))
+        (
+            state,
+            crate::terminal::reader::ReaderState::new(threads, 5, 72),
+        )
     }
 
     #[test]
