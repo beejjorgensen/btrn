@@ -20,6 +20,9 @@ pub struct PostingIdentity {
     pub display_name: Option<String>,
     pub display_email: Option<String>,
     pub organization: Option<String>,
+    /// Appended after a `-- ` line to every new composition; never blank,
+    /// and ending with a newline (see `config::ServerConfigs::read_signatures`).
+    pub signature: Option<String>,
 }
 
 /// Configuration the posting flow needs.
@@ -90,6 +93,7 @@ mod tests {
             display_name: None,
             display_email: Some("me@example.com".to_owned()),
             organization: None,
+            signature: None,
         };
         let draft = draft::compose_followup(&decoded, &identity, draft::Quote::Original);
         let parsed = composition::parse_composition(draft.text.as_bytes());
@@ -152,6 +156,7 @@ mod tests {
             display_name: None,
             display_email: Some("me@example.com".to_owned()),
             organization: None,
+            signature: None,
         };
         let header_lines = |headers: Vec<String>| {
             headers

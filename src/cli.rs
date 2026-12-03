@@ -4,13 +4,17 @@
 use crate::group_loader::LoadedGroupThreads;
 use crate::state::SessionState;
 
-pub const USAGE: &str = "usage: btrn [host] [port] [--plaintext] [--group <name>] [--article <number>] [--thread-root <number>] [--flat] [--interactive]\n\
+pub const USAGE: &str = "usage: btrn [host] [port] [--server <name>] [--plaintext] [--group <name>] [--article <number>] [--thread-root <number>] [--flat] [--interactive]\n\
      use --interactive without --group to select newsgroups interactively\n\
-     configure server and optional credentials in ~/.config/btrn/config.toml";
+     --server chooses a configured server by name or host; the host, port, and\n\
+     --plaintext then override that server's settings\n\
+     configure servers and optional credentials in ~/.config/btrn/config.toml";
 
 /// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Arguments {
+    /// `--server`: a configured server's name or host.
+    pub server: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub plaintext: bool,
@@ -34,6 +38,13 @@ impl Arguments {
                 "--plaintext" => parsed.plaintext = true,
                 "--flat" => parsed.flat_overview = true,
                 "--interactive" => parsed.interactive = true,
+                "--server" => {
+                    if parsed.server.is_some() {
+                        return Err("--server may only be specified once".to_owned());
+                    }
+                    parsed.server =
+                        Some(arguments.next().ok_or("--server requires a server name")?);
+                }
                 "--group" => {
                     if parsed.group.is_some() {
                         return Err("--group may only be specified once".to_owned());
@@ -294,6 +305,24 @@ mod tests {
         assert_eq!(
             parse(&["--thread-root", "1", "--thread-root", "2"]).unwrap_err(),
             "--thread-root may only be specified once"
+        );
+    }
+
+    #[test]
+    fn parses_the_server_option() {
+        let parsed = parse(&["--server", "eternal", "--interactive"]).unwrap();
+        assert_eq!(parsed.server.as_deref(), Some("eternal"));
+        assert_eq!(parsed.host, None);
+        let parsed = parse(&["news.example", "--server", "news.example"]).unwrap();
+        assert_eq!(parsed.server.as_deref(), Some("news.example"));
+        assert_eq!(parsed.host.as_deref(), Some("news.example"));
+        assert_eq!(
+            parse(&["--server"]).unwrap_err(),
+            "--server requires a server name"
+        );
+        assert_eq!(
+            parse(&["--server", "a", "--server", "b"]).unwrap_err(),
+            "--server may only be specified once"
         );
     }
 

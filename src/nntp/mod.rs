@@ -300,6 +300,14 @@ impl NntpSession {
         self.posting_allowed
     }
 
+    /// Ends the session: sends `QUIT` and waits for its reply within the
+    /// read timeout, then closes the connection. Failures are ignored,
+    /// since the connection is being abandoned either way.
+    pub fn quit(mut self) {
+        let _ = self.execute("QUIT", false);
+        self.stream.get_mut().shutdown();
+    }
+
     fn read_response(&mut self, multiline: bool) -> Result<NntpResponse, NntpError> {
         let mut line = Vec::new();
         self.read_line(&mut line)?;
@@ -779,6 +787,31 @@ mod tests {
         let mut command = String::new();
         reader.read_line(&mut command).unwrap();
         assert_eq!(command, format!("{expected}\r\n"));
+    }
+
+    #[test]
+    fn quit_sends_quit_and_closes_the_connection() {
+        let (address, server) = fake_server(|stream| {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            writer.write_all(b"200 ready\r\n").unwrap();
+            read_command(&mut reader, "QUIT");
+            writer.write_all(b"205 bye\r\n").unwrap();
+            let mut rest = String::new();
+            assert_eq!(reader.read_line(&mut rest).unwrap(), 0);
+        });
+        connect(address).unwrap().quit();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn quit_ignores_a_server_that_already_hung_up() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"200 ready\r\n").unwrap();
+        });
+        let session = connect(address).unwrap();
+        server.join().unwrap();
+        session.quit();
     }
 
     #[test]

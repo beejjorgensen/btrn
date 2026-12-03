@@ -20,6 +20,9 @@ it prints one line per step on standard output:
 | `--group <name>`: selecting the group | `Opening <name>...` |
 | `--group <name>`: loading its overview | `Loading threads...` |
 
+The same lines are printed, from the connecting step on, when the newsgroup
+selector [switches servers](./runtime.md#multiple-servers--implemented).
+
 Each step's line is ended when the next output starts, so the next step
 starts on a new line. Only the connecting step's line gets `Done.` appended
 when it succeeds (`startup_status::show_with_done`):
@@ -95,7 +98,7 @@ letter itself. The cursor's page and row are a `SelectorCursor`
 ## Newsgroup Selector — Implemented
 
 ```
-Newsgroups       8 groups
+Newsgroups  eternal       8 groups
 
 a     6 rec.bicycles.tech
 b     1 comp.programming
@@ -109,7 +112,9 @@ i    16 alt.os.linux
 -- Select a newsgroup (natural order) -- All --
 ```
 
-The word `Newsgroups` at the top should be in inverse text.
+The word `Newsgroups` at the top should be in inverse text. It is followed
+by the current server's `name`, or its host when it has none, then the group
+count.
 
 The entire prompt line should be in inverse text.
 
@@ -173,6 +178,12 @@ Keys:
 * `\`: open the [command prompt](#newsgroup-selector-command-prompt--implemented)
 * `O`: ask for a new [display order](#newsgroup-selector-order--implemented)
 * `R`: reverse the current [display order](#newsgroup-selector-order--implemented)
+* Ctrl-N, Ctrl-P: switch to the next or previous configured server,
+  wrapping ([runtime](./runtime.md#multiple-servers--implemented)). With only
+  one server, either key reconnects to it and reloads its groups.
+
+Other Ctrl-letter keys, except Ctrl-C, do nothing; they never act as the
+plain letter.
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
 

@@ -57,6 +57,9 @@ network requests or terminal rendering.
 
 Command-line entry points:
 
+* `--server <name>` chooses the server to use; see
+  [Multiple servers](#multiple-servers--implemented). The positional host
+  and port and `--plaintext` override that server's settings.
 * `--interactive` opens the newsgroup selector; `--interactive --group <name>`
   opens that group's thread selector directly, and `q` there exits to the
   shell.
@@ -97,6 +100,46 @@ error; while the newsgroup selector owns the terminal they are held and
 printed after the terminal is restored, including before a fatal error.
 
 These flows are testable against the fake NNTP server without a live terminal.
+
+## Multiple servers — Implemented
+
+Servers are configured as specified in
+[persistence.md](./persistence.md#multiple-servers--implemented).
+
+The starting server is the one `--server` names, else the one
+`default_server` names, else the first configured server
+(`ServerConfigs::start_index`). `--server` matches a name or host like
+`ServerConfigs::find`; a value that matches no server is a usage error. The
+command-line host, port, and `--plaintext` change the starting server's
+settings for the whole run, including after switching away and back.
+
+Only one NNTP session is open at a time. The non-interactive modes and
+`--group` use only the starting server. In the newsgroup selector, Ctrl-N
+and Ctrl-P ([keys](./screens.md#newsgroup-selector--implemented)) switch to
+the next or previous configured server, wrapping at either end
+(`ServerStep`); with one server, both switch to that server again, so its
+connection and groups are reloaded. `run_group_selector` in `src/main.rs` handles the switch:
+
+1. It restores the normal screen. Newsrc needs no save here, since it is
+   saved after every reader and every subscription.
+2. It connects, logs in, and loads the new server's newsrc and subscribed
+   group rows as at startup (`ActiveServer::connect`), printing the same
+   [startup status lines](./screens.md#startup-status--implemented), so a
+   password command can still use the terminal.
+3. On success it sends `QUIT` on the old session and replaces the old
+   server's state with the new one's: its newsrc, group rows, posting
+   settings, and the newsgroup order from its config. Marks start empty.
+4. On failure the old session and state stay, and the newsgroup selector
+   shows `Could not switch to <server>: <error>` in place of its prompt.
+5. It reopens the full screen on the newsgroup selector.
+
+When the target is the current server (only one is configured), it instead
+sends `QUIT` before connecting, since a server may allow only one connection
+per account. A failure then leaves no session, so btrn prints the error and
+exits, as for a failure at startup.
+
+The session is also ended with `QUIT` when the interactive selector exits
+normally.
 
 ## Multiple instances — Planned
 

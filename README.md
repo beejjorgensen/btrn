@@ -63,6 +63,35 @@ Then launch with:
 cargo run -- news.eternal-september.org --interactive
 ```
 
+To use several servers, list each in a `[[servers]]` entry with a
+`name`. Top-level keys apply to every server unless an entry overrides
+them, and each server needs its own `newsrc` file:
+
+```
+display_name = "AI Bro"
+display_email = "aibro@example.com"
+
+[[servers]]
+name = "eternal"
+server = "news.eternal-september.org"
+username = "loginname"
+password_command = "pass show news.eternal-september.org/loginname"
+
+[[servers]]
+name = "other"
+server = "news.example.com"
+newsrc = "~/.config/btrn/newsrc-other"
+username = "loginname"
+password_command = "pass show news.example.com/loginname"
+```
+
+To sign your posts, put a signature in `~/.config/btrn/signature`, or
+set `signature` or `signature_file` in the config.
+
+Choose a server with `--server eternal`, or switch with Ctrl-N and
+Ctrl-P in the newsgroup selector. See
+[docs/persistence.md](docs/persistence.md#multiple-servers--implemented).
+
 ## Devcontainer
 
 Includes Claude. VS Code should be able to figure it out.

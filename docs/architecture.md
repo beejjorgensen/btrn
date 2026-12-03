@@ -32,7 +32,8 @@ Each subsystem's specification is listed in the
 
 ## Cross-cutting decisions
 
-- A single NNTP session exists per application instance.
+- At most one NNTP session is open at a time per application instance;
+  switching servers replaces it ([runtime](./runtime.md#multiple-servers--implemented)).
 - Protocol operations return typed success/failure results and do not mutate
   terminal or screen state.
 - Session operations mutate state only after an operation succeeds.

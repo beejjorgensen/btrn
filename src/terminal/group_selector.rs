@@ -1,3 +1,4 @@
+use crate::config::ServerStep;
 use crate::nntp::active::ActiveGroupList;
 use crate::persistence::newsrc::NewsrcState;
 use crate::state::group_selector::{GroupOrder, GroupSelector, GroupSortKey, SubscriptionStatus};
@@ -7,7 +8,7 @@ use crate::terminal::group_command::{
 };
 use crate::terminal::selector;
 use crate::terminal::session::TerminalSession;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{self, Clear, ClearType};
 use std::collections::BTreeSet;
@@ -33,6 +34,10 @@ enum GroupSelectorOperation {
     OpenOrderPrompt,
     /// `R`: reverse the current order.
     ReverseOrder,
+    /// Ctrl-N: switch to the next configured server.
+    NextServer,
+    /// Ctrl-P: switch to the previous configured server.
+    PreviousServer,
     Ignore,
 }
 
@@ -42,6 +47,16 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
     }
     if crate::terminal::is_interrupt(&key) {
         return GroupSelectorOperation::Quit;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Other Ctrl+character keys must not act as the plain character,
+        // such as a row's selection letter.
+        match key.code {
+            KeyCode::Char('n') => return GroupSelectorOperation::NextServer,
+            KeyCode::Char('p') => return GroupSelectorOperation::PreviousServer,
+            KeyCode::Char(_) => return GroupSelectorOperation::Ignore,
+            _ => {}
+        }
     }
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => GroupSelectorOperation::Quit,
@@ -100,6 +115,8 @@ struct GroupSelectorScreen {
     groups: GroupSelector,
     cursor: SelectorCursor,
     order: GroupOrder,
+    /// The current server's name, shown in the header; empty shows none.
+    server: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +135,7 @@ impl GroupSelectorScreen {
             groups,
             cursor: SelectorCursor::default(),
             order,
+            server: String::new(),
         }
     }
 
@@ -236,6 +254,9 @@ enum Mode {
     ConfirmSubscribe(String),
     /// The order question after `O`.
     Order,
+    /// A message on the prompt row until the next key, which then acts as
+    /// in `Select`.
+    Notice(String),
 }
 
 impl Mode {
@@ -245,6 +266,7 @@ impl Mode {
             Self::Command(prompt) => Some(group_command::prompt_text(&prompt.input)),
             Self::ConfirmSubscribe(group) => Some(group_command::subscribe_question(group)),
             Self::Order => Some(ORDER_QUESTION.to_owned()),
+            Self::Notice(text) => Some(text.clone()),
             Self::Select | Self::Results(_) => None,
         }
     }
@@ -258,6 +280,9 @@ pub(crate) enum GroupSelectorExit {
     Read(Vec<String>),
     /// `y` at `\g group`: subscribe, then show the selector again.
     Subscribe(String),
+    /// Ctrl-N or Ctrl-P: switch to the next or previous configured server,
+    /// which is this one again when it is the only one.
+    SwitchServer(ServerStep),
 }
 
 fn group_row_y(page: &GroupPage, group_index: usize) -> Option<u16> {
@@ -279,6 +304,10 @@ const LOADING_GROUP_LIST: &str = "Loading newsgroup list...";
 /// marks shown are written back before the selector returns, so marks on
 /// groups not yet read survive a reading run. `order` works the same way:
 /// the groups are shown in it, and a changed order is written back.
+///
+/// `server` is the server's name, else its host, shown in the header. `notice`, if any, replaces the
+/// prompt until the first key.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_interactive_in_session(
     subscribed: &ActiveGroupList,
     full_list: &mut Option<ActiveGroupList>,
@@ -286,12 +315,23 @@ pub(crate) fn run_interactive_in_session(
     newsrc: &NewsrcState,
     marks: &mut BTreeSet<String>,
     order: &mut GroupOrder,
+    server: &str,
+    notice: Option<String>,
     terminal: &mut TerminalSession,
 ) -> io::Result<GroupSelectorExit> {
     let mut groups = GroupSelector::from_active(subscribed, newsrc);
     groups.restore_marks(marks);
     let mut screen = GroupSelectorScreen::new(groups, newsrc, *order);
-    let exit = run_screen(&mut screen, full_list, fetch_full_list, newsrc, terminal);
+    screen.server = server.to_owned();
+    let mode = notice.map_or(Mode::Select, Mode::Notice);
+    let exit = run_screen(
+        &mut screen,
+        mode,
+        full_list,
+        fetch_full_list,
+        newsrc,
+        terminal,
+    );
     *marks = screen.groups.marked_names();
     *order = screen.order;
     exit
@@ -299,6 +339,7 @@ pub(crate) fn run_interactive_in_session(
 
 fn run_screen(
     screen: &mut GroupSelectorScreen,
+    mut mode: Mode,
     full_list: &mut Option<ActiveGroupList>,
     mut fetch_full_list: impl FnMut() -> Result<ActiveGroupList, String>,
     newsrc: &NewsrcState,
@@ -307,13 +348,16 @@ fn run_screen(
     // Built from `full_list` the first time a command needs it.
     let mut all_groups: Option<GroupSelector> = None;
     let no_groups = GroupSelector::default();
-    let mut mode = Mode::Select;
     let mut redraw = true;
     loop {
         if redraw {
             let (width, height) = terminal::size()?;
             match &mut mode {
-                Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) | Mode::Order => {
+                Mode::Select
+                | Mode::Command(_)
+                | Mode::ConfirmSubscribe(_)
+                | Mode::Order
+                | Mode::Notice(_) => {
                     let pages = group_pages(&screen.groups, height);
                     screen.fit_cursor(&pages);
                     render_group_list(&mut terminal.output, screen, newsrc, &pages, width, height)?;
@@ -455,6 +499,10 @@ fn run_screen(
                 }
                 continue;
             }
+            Mode::Notice(_) => {
+                mode = Mode::Select;
+                redraw = true;
+            }
             Mode::Select => {}
         }
         match operation_for_key(key) {
@@ -520,6 +568,12 @@ fn run_screen(
                 screen.set_order(screen.order.reversed(), newsrc);
                 redraw = true;
             }
+            GroupSelectorOperation::NextServer => {
+                return Ok(GroupSelectorExit::SwitchServer(ServerStep::Next))
+            }
+            GroupSelectorOperation::PreviousServer => {
+                return Ok(GroupSelectorExit::SwitchServer(ServerStep::Previous))
+            }
             GroupSelectorOperation::Ignore => {}
         }
     }
@@ -581,9 +635,15 @@ fn render_group_list(
         screen.groups.rows.len(),
     );
     selector::write_line(output, "Newsgroups", false, width, true)?;
+    // `write_line` replaces control characters in the server name.
+    let server = if screen.server.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", screen.server)
+    };
     selector::write_line(
         output,
-        &format!("       {} groups", screen.groups.rows.len()),
+        &format!("{server}       {} groups", screen.groups.rows.len()),
         true,
         width,
         false,
@@ -1004,6 +1064,58 @@ mod tests {
         assert!(rendered.contains("\u{1b}[6;1H"));
         assert!(rendered.contains("\u{1b}[7m-- Select a newsgroup"));
         assert!(rendered.contains("All"));
+    }
+
+    #[test]
+    fn ctrl_n_and_ctrl_p_switch_servers_and_other_ctrl_letters_do_nothing() {
+        let control = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        assert_eq!(
+            operation_for_key(control('n')),
+            GroupSelectorOperation::NextServer
+        );
+        assert_eq!(
+            operation_for_key(control('p')),
+            GroupSelectorOperation::PreviousServer
+        );
+        assert_eq!(
+            operation_for_key(control('a')),
+            GroupSelectorOperation::Ignore
+        );
+        assert_eq!(
+            operation_for_key(control('c')),
+            GroupSelectorOperation::Quit
+        );
+        // The plain letters are still selection letters.
+        assert_eq!(operation_for_key(key(KeyCode::Char('n'))), toggle_key('n'));
+        assert_eq!(operation_for_key(key(KeyCode::Char('p'))), toggle_key('p'));
+        // Ctrl with a non-character key keeps its plain meaning.
+        assert_eq!(
+            operation_for_key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL)),
+            operation_for_key(key(KeyCode::Down))
+        );
+    }
+
+    #[test]
+    fn a_notice_replaces_the_prompt() {
+        let notice = "Could not switch to eternal: connection failed".to_owned();
+        assert_eq!(Mode::Notice(notice.clone()).prompt_line(), Some(notice));
+        assert_eq!(Mode::Select.prompt_line(), None);
+    }
+
+    #[test]
+    fn header_names_the_server() {
+        let newsrc = subscribed_newsrc(2);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
+        screen.server = "eternal\x1b".to_owned();
+        let pages = group_pages(&screen.groups, 8);
+        let mut output = Vec::new();
+
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+
+        assert!(
+            rendered.contains("\u{1b}[7mNewsgroups\u{1b}[0m  eternal\u{fffd}       2 groups\r\n")
+        );
     }
 
     /// One subscribed, entirely unread group per count, named `n.<count>`.

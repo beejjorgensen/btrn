@@ -79,7 +79,7 @@ pub fn compose_followup(
         lines.extend(quote_body(&article.body));
     }
     Draft {
-        text: draft_text(&lines),
+        text: draft_text(&lines, identity.signature.as_deref()),
         references,
         followup_to_poster,
     }
@@ -89,7 +89,10 @@ pub fn compose_followup(
 /// `References`, and an empty body.
 pub fn compose_new_thread(group: &str, subject: &str, identity: &PostingIdentity) -> Draft {
     Draft {
-        text: draft_text(&template_headers(group, subject, identity)),
+        text: draft_text(
+            &template_headers(group, subject, identity),
+            identity.signature.as_deref(),
+        ),
         references: Vec::new(),
         followup_to_poster: false,
     }
@@ -111,9 +114,15 @@ fn template_headers(newsgroups: &str, subject: &str, identity: &PostingIdentity)
     ]
 }
 
-fn draft_text(lines: &[String]) -> String {
+/// The draft's lines, each ending with a newline, then, when there is a
+/// signature, a `-- ` delimiter line and the signature as given.
+fn draft_text(lines: &[String], signature: Option<&str>) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
+    if let Some(signature) = signature {
+        text.push_str("-- \n");
+        text.push_str(signature);
+    }
     text
 }
 
@@ -221,6 +230,7 @@ mod tests {
             display_name: name.map(str::to_owned),
             display_email: email.map(str::to_owned),
             organization: organization.map(str::to_owned),
+            signature: None,
         }
     }
 
@@ -308,6 +318,41 @@ mod tests {
             ]
         );
         assert!(!draft.followup_to_poster);
+    }
+
+    #[test]
+    fn a_signature_follows_a_delimiter_line_at_the_end_of_every_draft() {
+        let mut identity = full_identity();
+        identity.signature = Some("Example Name\nexample.com\n".to_owned());
+        let original = article(
+            &[
+                ("Newsgroups", "comp.misc"),
+                ("Subject", "Topic"),
+                ("Message-ID", "<abc@example.org>"),
+            ],
+            "quoted\n",
+        );
+        let ending = "\n-- \nExample Name\nexample.com\n";
+
+        let quoted = quoted_followup(&original, &identity);
+        assert!(
+            quoted.text.ends_with(&format!(">quoted{ending}")),
+            "{:?}",
+            quoted.text
+        );
+        let unquoted = compose_followup(&original, &identity, Quote::Nothing);
+        assert!(unquoted.text.ends_with(&format!("Keywords:\n{ending}")));
+        let new_thread = compose_new_thread("comp.misc", "New", &identity);
+        assert!(new_thread.text.ends_with(&format!("Keywords:\n{ending}")));
+        // The delimiter appears once, only before the signature.
+        assert_eq!(quoted.text.matches("-- \n").count(), 1);
+    }
+
+    #[test]
+    fn without_a_signature_there_is_no_delimiter_line() {
+        let draft = compose_new_thread("comp.misc", "New", &full_identity());
+        assert!(draft.text.ends_with("Keywords:\n\n"));
+        assert!(!draft.text.contains("-- "));
     }
 
     fn template_line(draft: &Draft, name: &str) -> String {

@@ -194,6 +194,27 @@ or, if those values are missing, should be left blank like so:
 Organization:
 ```
 
+### Signature
+
+When the server has a [signature](./persistence.md) (`signature` or
+`signature_file`), the composition file ends with a line holding `-- `
+(two hyphens and a trailing space) and then the signature as configured.
+The delimiter follows the last template line, after any quoted text, or
+after the blank line ending the headers when the body is empty:
+
+```
+Keywords:
+
+In article <[article id here]>, Poster <poster@example.com> wrote:
+>Lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem
+-- 
+Example Name
+https://example.com/
+```
+
+The signature is part of the body the user edits: it is posted as left in
+the file, and removing it posts no signature.
+
 ### Attribution
 
 The article body begins with an attribution line constructed from the

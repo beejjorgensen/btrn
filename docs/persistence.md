@@ -6,8 +6,13 @@ Status labels are defined in the [documentation index](./README.md).
 
 ### Config — In progress
 
-`Config` is the effective configuration after environment-variable and configuration-file handling.
+`Config` (`src/config.rs`) is one server's effective configuration after
+environment-variable and configuration-file handling. `ServerConfigs` holds
+one `Config` per configured server, in file order; there is always at least
+one. How servers are configured is specified in
+[Multiple servers](#multiple-servers--implemented).
 
+* `name`: the server's name, from its `[[servers]]` entry; only valid there.
 * `server`: NNTP server host name.
 * `port`: server port.
 * `use_tls`: whether to use TLS.
@@ -15,8 +20,33 @@ Status labels are defined in the [documentation index](./README.md).
 * `password_command`: optional command and argument list used to obtain a password.
 * `editor`: optional editor command used when posting; the program is
   found through `PATH`. Default: `vim`.
-* `config_dir`: normally `~/.config/btrn`.
-* `newsrc_path`: normally `~/.config/btrn/newsrc`.
+* `config_dir`: `.config/btrn` in the home directory (see
+  [paths](#paths-and-home-directory--implemented)).
+* `newsrc`: the server's newsrc file, held as `newsrc_path`. A leading
+  `~` means the home directory, and a relative path is relative to
+  `config_dir` ([paths](#paths-and-home-directory--implemented)). Default:
+  `newsrc` in `config_dir`, normally `~/.config/btrn/newsrc`. Each server
+  must have its own newsrc file.
+* `signature`: optional signature text appended to every new
+  [composition](./posting.md#signature). Each `\n` digraph (a backslash
+  then `n`) becomes a newline. TOML basic strings (`"..."`) already turn
+  `\n` into a newline, so the digraph matters in literal strings (`'...'`)
+  or written as `"\\n"`.
+* `signature_file`: optional file whose whole contents are the signature.
+  `~` and relative paths are resolved as for `newsrc`
+  ([paths](#paths-and-home-directory--implemented)). The file must be
+  readable and valid UTF-8.
+
+  Setting both `signature` and `signature_file` in one table (the top level
+  or one `[[servers]]` entry) is an error. An entry's `signature` or
+  `signature_file` overrides either top-level key. When neither key applies
+  to a server, the file `signature` in `config_dir` (normally
+  `~/.config/btrn/signature`) is used if it exists; a missing default file
+  means no signature. A signature that is empty or only whitespace means
+  none, so `signature = ""` in an entry turns off a top-level signature. A
+  signature without a final newline gets one. Signatures are read once at
+  startup (`ServerConfigs::read_signatures`); errors name the
+  `[[servers]]` entry and the I/O error kind, never the path or contents.
 * `connect_timeout`: NNTP TCP/TLS connection timeout in seconds. Default: `10`.
 * `read_timeout`: NNTP socket read/write inactivity timeout in seconds. Default: `30`.
 * `initial_overview_limit`: maximum number of newest unread article numbers to load when initially entering a group. Default: `10,000`.
@@ -39,7 +69,7 @@ Status labels are defined in the [documentation index](./README.md).
   `newsgroup_sort_order`. Default: `"forward"`.
 * `text_width`: a positive integer, the column at which the article view
   [wraps body lines](./screens.md#article-view--implemented) when the
-  terminal is wider. Default: `72`.
+  terminal is wider. Default: `80`.
 
 How missing `display_name` or `display_email` values affect the `From:`
 line is specified in [posting.md](./posting.md).
@@ -48,22 +78,29 @@ Passwords should be read at connection time and should not be written to
 disk. Password resolution should produce either a clear authentication
 error or a usable password.
 
-The initial configuration file is `~/.config/btrn/config.toml` and
-accepts the variables listed above. The file is parsed as standard TOML
+The configuration file is `config.toml` in `config_dir` and
+accepts the variables listed above, at the top level and in each
+`[[servers]]` entry, plus the keys listed in
+[Multiple servers](#multiple-servers--implemented). The file is parsed as standard TOML
 with the `toml` crate, so any TOML string form, comments, and multi-line
 arrays are accepted; `port` must be 1-65535, `connect_timeout`,
 `read_timeout`, and `overview_chunk_size` are positive integers, and the
-other overview sizes are non-negative integers. Only these top-level keys are accepted:
-unknown keys and tables are errors, and a repeated key is an error
+other overview sizes are non-negative integers. Only these keys are accepted,
+and the only table is the `[[servers]]` array of tables:
+unknown keys and other tables are errors, and a repeated key is an error
 rather than overriding the earlier value. Configuration errors report
 only a category (syntax, unknown key, or invalid value) and line number;
 they never include config text or values, since the file may contain a
-password. The CLI host, port, and `--plaintext` option override their
-file values; the environment variables listed in
-[environment.md](./environment.md) override the editor and organization
-values.
+password. The CLI host, port, and `--plaintext` option override the
+starting server's file values
+([runtime.md](./runtime.md#cli-and-headless-selector-models--in-progress));
+the environment variables listed in
+[environment.md](./environment.md) override every server's editor and
+organization values.
 
 Credentials are configured only in the file in this initial version.
+Like other keys, they may be set globally and are then used by every
+server that does not set its own.
 Configure exactly one of `password` and `password_command` when
 `username` is set. The password command is executed directly, without a
 shell, only when credentials are resolved.
@@ -78,6 +115,9 @@ password_command = "pass show usenet/eternal-september"
 # password_command = ["pass", "show", "usenet/eternal-september"]
 ```
 
+A file with several servers is shown under
+[Multiple servers](#multiple-servers--implemented).
+
 After capability discovery, configured credentials trigger
 authentication even if the server does not list `AUTHINFO`. `AUTHINFO
 USER` status `281` completes authentication without a password; `381`
@@ -91,6 +131,68 @@ string on whitespace, take the first field as the program to launch, and
 pass the rest as arguments. In the config file, they may instead be an
 array of strings, which is used as given, so arguments can contain
 spaces. Do not launch either through the shell.
+
+### Multiple servers — Implemented
+
+Servers are listed as `[[servers]]` entries. Every `Config` key except
+`name` may be set at the top level, where it applies to every server, and
+in an entry, where it overrides the top-level value for that server only.
+Each entry starts from the defaults, then the top-level keys, then its own
+keys (`ServerConfigs::from_toml`). The `editor` and `organization`
+environment variables then override every server.
+
+* `name` (entry only, required): the server's name, shown in the newsgroup
+  selector and matched by `--server`. Names must be non-empty and unique.
+* `default_server` (top level only): the name or host of the server to
+  start with when `--server` is not given. It must match a server.
+
+Every entry must have a `server` host, its own or the top-level one. Two
+servers must not resolve to the same `newsrc` path, since article numbers
+belong to one server; with the default path, that means every server but
+one must set `newsrc`. These errors name the entry by its position, from
+1, never by its values.
+
+A file without `[[servers]]` entries is one unnamed server made from the
+top-level keys, as before multiple servers existed.
+
+A server is found by name or host (`ServerConfigs::find`): the first entry,
+in file order, whose `name` or `server` matches. How the starting server is
+chosen and how to switch servers are specified in
+[runtime.md](./runtime.md#multiple-servers--implemented).
+
+For example:
+
+```toml
+editor = "nvim"
+read_timeout = 30
+display_name = "Example Name"
+display_email = "user@example.com"
+default_server = "eternal"
+
+[[servers]]
+name = "eternal"
+server = "news.eternal-september.org"
+username = "your-account-name"
+password_command = "pass show usenet/eternal-september"
+
+[[servers]]
+name = "other"
+server = "news.example.com"
+newsrc = "~/.config/btrn/newsrc-other"
+username = "your-account-name"
+password_command = "pass show usenet/other"
+read_timeout = 60
+newsgroup_sort_direction = "reverse"
+```
+
+### Paths and home directory — Implemented
+
+The home directory is `std::env::home_dir()` (`config::home_dir`):
+`USERPROFILE` on Windows, else `HOME` or the account's home directory, else
+the current directory. In a configured path (`newsrc`), a leading `~` alone
+or followed by a path separator (`/`, or on Windows also `\`) means the home
+directory (`config::expand_home`). `~name` forms are not expanded. A
+relative path is relative to `config_dir`.
 
 ## Newsrc state
 
