@@ -477,7 +477,7 @@ mod tests {
             None,
         )]);
         let missing = ThreadRef::Missing(MessageId::parse(b"<not-loaded>").unwrap());
-        assert_eq!(tree.roots, [missing.clone()]);
+        assert_eq!(tree.roots, std::slice::from_ref(&missing));
         assert_eq!(tree.children(&missing), [ThreadRef::Article(12)]);
         assert_eq!(tree.parent(&ThreadRef::Article(12)), Some(missing));
         assert_eq!(tree.nodes[&12].parent, None);
@@ -565,7 +565,7 @@ mod tests {
         ]);
         let root = ThreadRef::Missing(id(b"<root>"));
         let mid = ThreadRef::Missing(id(b"<mid>"));
-        assert_eq!(tree.roots, [root.clone()]);
+        assert_eq!(tree.roots, std::slice::from_ref(&root));
         assert_eq!(tree.children(&root), [mid.clone(), ThreadRef::Article(9)]);
         assert_eq!(
             tree.children(&mid),
@@ -585,7 +585,7 @@ mod tests {
         ]);
         let gone = ThreadRef::Missing(id(b"<gone>"));
         assert_eq!(tree.roots, [ThreadRef::Article(1)]);
-        assert_eq!(tree.nodes[&1].children, [gone.clone()]);
+        assert_eq!(tree.nodes[&1].children, std::slice::from_ref(&gone));
         assert_eq!(tree.children(&gone), [ThreadRef::Article(4)]);
         assert_eq!(tree.walk_articles(&ThreadRef::Article(1)), [1, 4]);
     }
@@ -594,7 +594,7 @@ mod tests {
     fn in_reply_to_parents_get_a_placeholder_without_ancestors() {
         let tree = build_threads([article(3, Some(b"<x>"), &[], Some(b"<p>"), None)]);
         let p = ThreadRef::Missing(id(b"<p>"));
-        assert_eq!(tree.roots, [p.clone()]);
+        assert_eq!(tree.roots, std::slice::from_ref(&p));
         assert_eq!(tree.missing[&id(b"<p>")].parent, None);
     }
 
@@ -610,7 +610,7 @@ mod tests {
         let y = ThreadRef::Missing(id(b"<y>"));
         assert_eq!(tree.parent(&x), Some(y.clone()));
         assert_eq!(tree.parent(&y), None);
-        assert_eq!(tree.roots, [y.clone()]);
+        assert_eq!(tree.roots, std::slice::from_ref(&y));
         assert_eq!(tree.walk_articles(&y), [2, 3]);
 
         // A placeholder may not be placed under its own loaded child.
@@ -620,7 +620,7 @@ mod tests {
         ]);
         let p = ThreadRef::Missing(id(b"<p>"));
         assert_eq!(tree.parent(&p), None);
-        assert_eq!(tree.roots, [p.clone()]);
+        assert_eq!(tree.roots, std::slice::from_ref(&p));
         assert_eq!(tree.walk_articles(&p), [1, 2]);
     }
 }

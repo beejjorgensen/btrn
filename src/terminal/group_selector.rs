@@ -706,6 +706,7 @@ mod tests {
     use super::*;
     use crate::nntp::active::{ActiveGroup, PostingStatus};
     use crate::persistence::newsrc::{ArticleRange, NewsrcEntry};
+    use crate::terminal::key;
     use crossterm::event::{KeyEvent, KeyModifiers};
 
     fn group(name: &str, first_article: u64, last_article: u64) -> ActiveGroup {
@@ -744,10 +745,6 @@ mod tests {
     fn screen(count: usize) -> GroupSelectorScreen {
         let newsrc = subscribed_newsrc(count);
         GroupSelectorScreen::new(groups(count), &newsrc, GroupOrder::default())
-    }
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     impl GroupSelectorScreen {
@@ -980,7 +977,6 @@ mod tests {
 
         assert_eq!(pages[0].entries.len(), 4);
         assert_eq!(group_row_y(&pages[0], 3), Some(5));
-        assert_eq!(group_row_y(&pages[0], 3).unwrap() + 1, 6);
     }
 
     #[test]

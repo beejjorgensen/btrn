@@ -11,12 +11,12 @@ Follow the [NNTP rules](../../instructions/nntp.instructions.md).
 
 ## Building blocks
 
-These are private helpers, copied into each test module that needs them, today
-`src/nntp/mod.rs` and `src/group_loader.rs`:
+These are shared test helpers in `src/test_support.rs`; import them with
+`use crate::test_support::{connect, fake_server, read_command};`:
 
-* `fake_server(|mut stream| { ... })` binds `127.0.0.1:0`, accepts one connection on a thread, and returns `(SocketAddr, JoinHandle)`.
+* `fake_server(|mut stream| { ... })` binds `127.0.0.1:0`, accepts one connection on a thread, and returns `(SocketAddr, JoinHandle)`. The server's reads time out after 5 seconds, so a client that skips a command fails the test instead of hanging it.
 * `read_command(&mut reader, "GROUP comp.test")` reads one line and asserts it equals the command plus `\r\n`, so the test fails on any unexpected command.
-* `connect(address)` in `src/nntp/mod.rs` opens a plaintext `NntpSession` with short timeouts.
+* `connect(address)` opens a plaintext `NntpSession` with short timeouts.
 
 Inside the server closure, wrap a clone in a reader with `let mut reader = BufReader::new(stream.try_clone().unwrap());`, then alternate `read_command` and `stream.write_all(b"...")`.
 

@@ -813,7 +813,7 @@ mod tests {
                     format!("Content-Type: multipart/mixed; boundary=\"b{level}\"\r\n\r\n{body}");
             }
         }
-        (format!("multipart/mixed; boundary=\"b0\""), body)
+        ("multipart/mixed; boundary=\"b0\"".to_owned(), body)
     }
 
     #[test]

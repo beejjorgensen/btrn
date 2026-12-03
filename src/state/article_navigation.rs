@@ -398,7 +398,15 @@ mod tests {
         };
         // (case, already read, current, reading threads, expected subtree,
         // expected advance)
-        let cases: &[(&str, &[u64], u64, &[u64], &[u64], SubtreeAdvance)] = &[
+        type Case<'a> = (
+            &'a str,
+            &'a [u64],
+            u64,
+            &'a [u64],
+            &'a [u64],
+            SubtreeAdvance,
+        );
+        let cases: &[Case] = &[
             (
                 "leaf marks only itself",
                 &[],

@@ -1358,6 +1358,7 @@ impl From<io::Error> for ReaderError {
 mod tests {
     use super::*;
     use crate::state::thread_list::ThreadList;
+    use crate::terminal::key;
 
     impl ReaderState {
         /// Types `letter` on thread-selector page `page`.
@@ -1425,14 +1426,10 @@ mod tests {
 
     #[test]
     fn fetching_by_message_id_needs_an_xref_for_this_group() {
-        use std::io::{BufRead, BufReader};
-        use std::net::TcpListener;
-        use std::time::Duration;
+        use crate::test_support::{fake_server, read_command};
+        use std::io::BufReader;
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+        let (address, server) = fake_server(|mut stream| {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             stream.write_all(b"200 ready\r\n").unwrap();
             let replies: [&[u8]; 4] = [
@@ -1444,20 +1441,11 @@ mod tests {
                 b"500 what\r\n",
             ];
             for (id, reply) in ["found", "gone", "other", "broken"].iter().zip(replies) {
-                let mut command = String::new();
-                reader.read_line(&mut command).unwrap();
-                assert_eq!(command, format!("HEAD <{id}@x>\r\n"));
+                read_command(&mut reader, &format!("HEAD <{id}@x>"));
                 stream.write_all(reply).unwrap();
             }
         });
-        let mut session = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut session = crate::test_support::connect(address).unwrap();
         let id = |name: &str| MessageId::parse(format!("<{name}@x>").as_bytes()).unwrap();
 
         let (number, metadata) = fetch_metadata_by_id(&mut session, "comp.test", &id("found"))
@@ -1482,10 +1470,6 @@ mod tests {
             }))
         ));
         server.join().unwrap();
-    }
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     #[test]
@@ -1830,19 +1814,17 @@ mod tests {
         reader.marked_threads.insert(10);
         reader.start_reading(&data).unwrap();
         reader.set_current_article(10, decoded_body("a\nb\nc"));
-        // The MORE prompt (first of three pages) and the end-of-article
-        // prompt share the article screen's dispatch.
-        for page in [0, 2] {
-            reader.article_page = page;
-            assert_eq!(
-                operation_for_key(reader.screen(), key(KeyCode::Char('f'))),
-                ReaderOperation::UnquotedPost
-            );
-            assert_eq!(
-                operation_for_key(reader.screen(), key(KeyCode::Char('F'))),
-                ReaderOperation::Followup
-            );
-        }
+        // The `--MORE--` and end-of-article prompts share the article
+        // screen's dispatch, which does not depend on the page.
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(
+            operation_for_key(reader.screen(), key(KeyCode::Char('f'))),
+            ReaderOperation::UnquotedPost
+        );
+        assert_eq!(
+            operation_for_key(reader.screen(), key(KeyCode::Char('F'))),
+            ReaderOperation::Followup
+        );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('f'))),
             toggle_key('f')
@@ -1854,7 +1836,10 @@ mod tests {
         reader.show_last_article_page();
         assert_eq!(reader.selected_article_number(), Some(10));
         assert!(reader.cached_article(10).is_some());
-        assert_eq!(reader.article_page.min(2), 2);
+        let (_, layout) = reader.article_view(&data, 10, 80).unwrap();
+        // A short screen, so the article has several pages.
+        assert!(!is_last_page(&layout, 0, 4));
+        assert!(is_last_page(&layout, reader.article_page, 4));
     }
 
     #[test]

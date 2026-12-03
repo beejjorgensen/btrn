@@ -113,28 +113,10 @@ mod tests {
     use crate::persistence::newsrc::{ArticleRange, NewsrcEntry};
     use crate::state::article_navigation::first_unread_article_for_thread_root;
     use crate::state::SessionState;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use crate::test_support::{connect, fake_server, read_command};
+    use std::io::{BufReader, Write};
+    use std::net::{SocketAddr, TcpStream};
     use std::thread;
-    use std::time::Duration;
-
-    fn fake_server(
-        handler: impl FnOnce(TcpStream) + Send + 'static,
-    ) -> (SocketAddr, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            handler(stream);
-        });
-        (address, server)
-    }
-
-    fn read_command(reader: &mut impl BufRead, expected: &str) {
-        let mut command = String::new();
-        reader.read_line(&mut command).unwrap();
-        assert_eq!(command, format!("{expected}\r\n"));
-    }
 
     #[test]
     fn loads_bounded_overview_into_read_aware_threads() {
@@ -188,14 +170,7 @@ mod tests {
                 .unwrap();
         });
 
-        let mut nntp = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut nntp = connect(address).unwrap();
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         let mut state = SessionState::default();
@@ -299,14 +274,7 @@ mod tests {
                 .unwrap();
         });
 
-        let mut nntp = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut nntp = connect(address).unwrap();
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         let mut state = SessionState::default();
@@ -391,14 +359,7 @@ mod tests {
                 .unwrap();
         });
 
-        let mut nntp = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut nntp = connect(address).unwrap();
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         let mut state = SessionState::default();
@@ -468,14 +429,7 @@ mod tests {
     }
 
     fn connect_to_four_article_group(address: SocketAddr) -> (NntpSession, GroupSelection) {
-        let mut nntp = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut nntp = connect(address).unwrap();
         nntp.discover_capabilities().unwrap();
         let selection = nntp.select_group("comp.test").unwrap();
         (nntp, selection)
@@ -571,14 +525,7 @@ mod tests {
                 .write_all(b"101 capabilities\r\nREADER\r\nOVER\r\n.\r\n")
                 .unwrap();
         });
-        let mut nntp = NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let mut nntp = connect(address).unwrap();
         nntp.discover_capabilities().unwrap();
         let mut state = SessionState::default();
         let mut progress = Vec::new();

@@ -176,11 +176,6 @@ impl ArticleLayout {
         self.rows.len().div_ceil(Self::rows_per_page(height)).max(1)
     }
 
-    /// A height at which the whole article fits on a single page.
-    pub fn full_height(&self) -> u16 {
-        u16::try_from(self.rows.len() + 1).unwrap_or(u16::MAX)
-    }
-
     /// The rows shown on `page` and how many rows have been shown through it.
     /// Each page scrolls by the rows it adds, so a short last page still shows
     /// a full screen ending at the last row, keeping the prompt at the bottom.
@@ -856,7 +851,6 @@ mod tests {
         assert_eq!(layout.page_count(10), 2);
         assert_eq!(layout.page_count(15), 1);
         assert_eq!(layout.page_count(14), 2);
-        assert_eq!(layout.page_count(layout.full_height()), 1);
         // A screen with no room above the prompt still shows one row per page.
         assert_eq!(ArticleLayout::rows_per_page(1), 1);
         assert_eq!(layout.page_count(1), 14);

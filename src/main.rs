@@ -8,6 +8,8 @@ mod persistence;
 mod posting;
 mod state;
 mod terminal;
+#[cfg(test)]
+mod test_support;
 mod thread;
 
 use group_loader::LoadedGroupThreads;
@@ -719,10 +721,10 @@ fn fail_in_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use crate::test_support::{connect, fake_server, read_command, unique_temp_path};
+    use std::io::{BufReader, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::thread;
 
     fn config_for(port: u16) -> config::Config {
         let mut config =
@@ -733,33 +735,72 @@ mod tests {
         config
     }
 
-    fn read_command(reader: &mut impl BufRead, expected: &str) {
-        let mut command = String::new();
-        reader.read_line(&mut command).unwrap();
-        assert_eq!(command, format!("{expected}\r\n"));
+    /// A fake server that greets, then answers each expected command with
+    /// its reply, in order.
+    fn scripted_server(
+        script: &'static [(&'static str, &'static str)],
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        fake_server(move |mut stream| {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"200 ready\r\n").unwrap();
+            for (command, reply) in script {
+                read_command(&mut reader, command);
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        })
+    }
+
+    fn active(names: &[&str]) -> ActiveGroupList {
+        let lines = names
+            .iter()
+            .map(|name| format!("{name} 10 1 y").into_bytes())
+            .collect::<Vec<_>>();
+        parse_active_groups(&lines)
+    }
+
+    fn names(list: &ActiveGroupList) -> Vec<&str> {
+        list.groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect()
     }
 
     #[test]
     fn open_server_connects_and_discovers_capabilities() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut writer = stream;
-            writer.write_all(b"200 ready\r\n").unwrap();
-            read_command(&mut reader, "MODE READER");
-            writer.write_all(b"200 reader\r\n").unwrap();
-            read_command(&mut reader, "CAPABILITIES");
-            writer
-                .write_all(b"101 Capability list\r\nVERSION 2\r\nREADER\r\n.\r\n")
-                .unwrap();
-            read_command(&mut reader, "QUIT");
-            writer.write_all(b"205 bye\r\n").unwrap();
-        });
-        let (session, capabilities) = open_server(&config_for(port)).unwrap();
+        let (address, server) = scripted_server(&[
+            ("MODE READER", "200 reader\r\n"),
+            (
+                "CAPABILITIES",
+                "101 Capability list\r\nVERSION 2\r\nREADER\r\n.\r\n",
+            ),
+            ("QUIT", "205 bye\r\n"),
+        ]);
+        let (session, capabilities) = open_server(&config_for(address.port())).unwrap();
         assert!(capabilities_report(&capabilities).is_empty());
         session.quit();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn open_server_logs_in_and_asks_for_capabilities_again() {
+        let (address, server) = scripted_server(&[
+            ("MODE READER", "200 reader\r\n"),
+            (
+                "CAPABILITIES",
+                "101 caps\r\nVERSION 2\r\nAUTHINFO USER\r\n.\r\n",
+            ),
+            ("AUTHINFO USER reader", "381 password\r\n"),
+            ("AUTHINFO PASS secret", "281 ok\r\n"),
+            (
+                "CAPABILITIES",
+                "101 caps\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n",
+            ),
+        ]);
+        let mut config = config_for(address.port());
+        config.username = Some("reader".into());
+        config.password = Some("secret".into());
+        let (_session, capabilities) = open_server(&config).unwrap();
+        assert!(capabilities.supports("POST"));
         server.join().unwrap();
     }
 
@@ -776,6 +817,144 @@ mod tests {
 
         let mut without_host = config_for(port);
         without_host.server = None;
-        assert!(open_server(&without_host).is_err());
+        assert_eq!(
+            open_server(&without_host).err().unwrap(),
+            config::ConfigError::MissingServer.to_string()
+        );
+    }
+
+    #[test]
+    fn selector_groups_fall_back_to_the_full_list_when_names_are_rejected() {
+        let (address, server) = scripted_server(&[
+            ("LIST ACTIVE a.one,b.two", "501 no patterns\r\n"),
+            (
+                "LIST ACTIVE",
+                "215 list\r\na.one 10 1 y\r\nc.three 10 1 y\r\nb.two 10 1 y\r\n.\r\n",
+            ),
+        ]);
+        let mut session = connect(address).unwrap();
+        let newsrc = NewsrcState::parse("a.one: 1\nb.two: 1\nd.four! 1\n").state;
+        let (subscribed, full) = load_selector_groups(&mut session, &newsrc).unwrap();
+        assert_eq!(names(&subscribed), ["a.one", "b.two"]);
+        assert_eq!(names(&full.unwrap()), ["a.one", "c.three", "b.two"]);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_subscribed_row_comes_from_the_full_list_when_it_was_fetched() {
+        // No server traffic: the session is never used.
+        let (address, server) = scripted_server(&[]);
+        let mut session = connect(address).unwrap();
+        let mut subscribed = active(&["a.one"]);
+        let full = active(&["a.one", "b.two"]);
+        let mut deferred = Vec::new();
+        for _ in 0..2 {
+            add_subscribed_row(
+                &mut session,
+                &mut subscribed,
+                Some(&full),
+                "b.two",
+                &mut deferred,
+            )
+            .unwrap();
+        }
+        assert_eq!(names(&subscribed), ["a.one", "b.two"]);
+        // A group the server does not list stays absent.
+        add_subscribed_row(
+            &mut session,
+            &mut subscribed,
+            Some(&full),
+            "x.y",
+            &mut deferred,
+        )
+        .unwrap();
+        assert_eq!(names(&subscribed), ["a.one", "b.two"]);
+        assert!(deferred.is_empty());
+        drop(session);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_subscribed_row_is_asked_for_by_name_without_the_full_list() {
+        let (address, server) = scripted_server(&[
+            ("LIST ACTIVE b.two", "215 list\r\nb.two 10 1 y\r\n.\r\n"),
+            ("LIST ACTIVE c.three", "501 no patterns\r\n"),
+        ]);
+        let mut session = connect(address).unwrap();
+        let mut subscribed = active(&["a.one"]);
+        let mut deferred = Vec::new();
+        add_subscribed_row(&mut session, &mut subscribed, None, "b.two", &mut deferred).unwrap();
+        assert_eq!(names(&subscribed), ["a.one", "b.two"]);
+        assert!(deferred.is_empty());
+
+        add_subscribed_row(
+            &mut session,
+            &mut subscribed,
+            None,
+            "c.three",
+            &mut deferred,
+        )
+        .unwrap();
+        assert_eq!(names(&subscribed), ["a.one", "b.two"]);
+        assert_eq!(
+            deferred,
+            ["LIST ACTIVE c.three failed with status 501; the group is subscribed but not shown"]
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn session_state_loads_a_missing_or_partly_invalid_newsrc() {
+        let directory = unique_temp_path("main-state");
+        let mut config = config_for(119);
+        config.newsrc_path = directory.join("newsrc");
+        assert!(load_session_state(&config).unwrap().newsrc.is_empty());
+
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&config.newsrc_path, "good: 1-3\nnot a newsrc line\n").unwrap();
+        let state = load_session_state(&config).unwrap();
+        assert!(state.is_read("good", 2));
+        assert!(state.newsrc.entry("not").is_none());
+
+        // A directory where the file should be cannot be read.
+        config.newsrc_path = directory.clone();
+        assert!(load_session_state(&config)
+            .err()
+            .unwrap()
+            .starts_with("could not read"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn saving_after_the_reader_reports_both_failures() {
+        let directory = unique_temp_path("main-save");
+        let mut config = config_for(119);
+        config.newsrc_path = directory.join("newsrc");
+        let state = SessionState::default();
+        let reader_error = || {
+            Err::<(), _>(terminal::reader::ReaderError::Io(io::Error::other(
+                "tty gone",
+            )))
+        };
+
+        assert_eq!(save_after_reader(&state, &config, Ok(7)), Ok(7));
+        assert!(config.newsrc_path.exists());
+        assert_eq!(
+            save_after_reader(&state, &config, reader_error()),
+            Err("interactive reader failed: terminal I/O failed: tty gone".to_owned())
+        );
+
+        // Saving fails when the newsrc path is a directory.
+        config.newsrc_path = directory.clone();
+        let error = save_after_reader(&state, &config, Ok(7)).unwrap_err();
+        assert!(error.starts_with("could not write"), "{error}");
+        let error = save_after_reader(&state, &config, reader_error()).unwrap_err();
+        let (reader, save) = error.split_once('\n').unwrap();
+        assert_eq!(
+            reader,
+            "interactive reader failed: terminal I/O failed: tty gone"
+        );
+        assert!(save.starts_with("could not write"), "{save}");
+        fs::remove_dir_all(directory).unwrap();
     }
 }

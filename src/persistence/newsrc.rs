@@ -509,7 +509,6 @@ fn parse_number(value: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// [`plan_overview_chunks`] for unread articles only.
     fn plan_unread_chunks(
@@ -548,11 +547,7 @@ mod tests {
     }
 
     fn temporary_directory() -> std::path::PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("btrn-newsrc-{}-{nonce}", std::process::id()))
+        crate::test_support::unique_temp_path("newsrc")
     }
 
     #[test]

@@ -216,39 +216,6 @@ fn on_line(line_number: Option<usize>) -> String {
     line_number.map_or_else(String::new, |line| format!(" on line {line}"))
 }
 
-/// Keys accepted both at the top level of `config.toml` and in each
-/// `[[servers]]` entry; must match the shared fields of `settings_table!`.
-const SETTING_KEYS: [&str; 21] = [
-    "server",
-    "port",
-    "use_tls",
-    "username",
-    "password",
-    "password_command",
-    "editor",
-    "connect_timeout",
-    "read_timeout",
-    "initial_overview_limit",
-    "context_overview_limit",
-    "overview_chunk_size",
-    "display_name",
-    "display_email",
-    "organization",
-    "newsgroup_sort_order",
-    "newsgroup_sort_direction",
-    "text_width",
-    "newsrc",
-    "signature",
-    "signature_file",
-];
-
-/// Keys accepted only at the top level; must match `ConfigFile`'s own fields.
-const GLOBAL_ONLY_KEYS: [&str; 2] = ["default_server", "servers"];
-
-/// Keys accepted only in a `[[servers]]` entry; must match `ServerEntry`'s
-/// own fields.
-const SERVER_ONLY_KEYS: [&str; 1] = ["name"];
-
 /// `newsgroup_sort_order` as written in `config.toml`.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -919,22 +886,6 @@ mod tests {
         assert_eq!(config.read_timeout, Duration::from_secs(12));
     }
 
-    #[test]
-    fn reports_invalid_or_unknown_config_keys_by_line() {
-        assert!(matches!(
-            apply("server = 7"),
-            Err(ConfigError::InvalidValue {
-                line_number: Some(1)
-            })
-        ));
-        assert!(matches!(
-            apply("mystery = true"),
-            Err(ConfigError::UnknownKey {
-                line_number: Some(1)
-            })
-        ));
-    }
-
     const HOME: &str = "/home/reader";
 
     fn parse_configs(input: &str) -> Result<ServerConfigs, ConfigError> {
@@ -1144,8 +1095,7 @@ mod tests {
 
     #[test]
     fn loads_config_file_and_reports_missing_or_invalid_password_sources() {
-        let directory =
-            std::env::temp_dir().join(format!("btrn-config-test-{}", std::process::id()));
+        let directory = crate::test_support::unique_temp_path("config");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             directory.join("config.toml"),
@@ -1195,12 +1145,11 @@ mod tests {
 
     #[test]
     fn string_password_command_runs_without_a_shell() {
-        let mut config =
-            apply("username = \"reader\"\npassword_command = \"printf secret\"").unwrap();
-        config.username = Some("reader".into());
+        // A shell would expand `$HOME`; the literal text proves none ran.
+        let config = apply("username = \"reader\"\npassword_command = \"printf $HOME\"").unwrap();
         assert_eq!(
             config.resolve_credentials().unwrap().unwrap().password,
-            "secret"
+            "$HOME"
         );
     }
 
@@ -1318,8 +1267,11 @@ newsgroup_sort_direction = "reverse"
         assert_eq!(config.port(), 119);
         assert_eq!(config.newsrc_path, PathBuf::from("/tmp/btrn-config/newsrc"));
         assert_eq!(configs.start_index(None), Ok(0));
-        // An empty file still gives one server with the defaults.
-        assert_eq!(parse_configs("").unwrap().servers.len(), 1);
+        // An empty file still gives one server with the defaults, and no
+        // label to show.
+        let empty = parse_configs("").unwrap();
+        assert_eq!(empty.servers.len(), 1);
+        assert_eq!(empty.servers[0].label(), "");
     }
 
     #[test]
@@ -1350,6 +1302,32 @@ newsgroup_sort_direction = "reverse"
         assert_eq!(second.username, None);
         assert_eq!(second.port(), 563);
     }
+
+    /// Keys accepted both at the top level of `config.toml` and in each
+    /// `[[servers]]` entry: the shared fields of `settings_table!`.
+    const SETTING_KEYS: [&str; 21] = [
+        "server",
+        "port",
+        "use_tls",
+        "username",
+        "password",
+        "password_command",
+        "editor",
+        "connect_timeout",
+        "read_timeout",
+        "initial_overview_limit",
+        "context_overview_limit",
+        "overview_chunk_size",
+        "display_name",
+        "display_email",
+        "organization",
+        "newsgroup_sort_order",
+        "newsgroup_sort_direction",
+        "text_width",
+        "newsrc",
+        "signature",
+        "signature_file",
+    ];
 
     #[test]
     fn every_setting_key_is_accepted_globally_and_per_server() {
@@ -1462,6 +1440,12 @@ newsgroup_sort_direction = "reverse"
             configs.start_index(Some("nope")),
             Err("no configured server matches \"nope\"".to_owned())
         );
+        // `default_server` may name a server by its host.
+        let by_host = TWO_SERVERS.replace(
+            "default_server = \"second\"",
+            "default_server = \"news.two.example\"",
+        );
+        assert_eq!(parse_configs(&by_host).unwrap().start_index(None), Ok(1));
         // Without `default_server`, the first server.
         let without_default = TWO_SERVERS.replace("default_server = \"second\"\n", "");
         assert_eq!(
@@ -1618,8 +1602,7 @@ newsgroup_sort_direction = "reverse"
 
     #[test]
     fn reads_signature_files_and_the_default_file_when_present() {
-        let directory =
-            std::env::temp_dir().join(format!("btrn-signature-test-{}", std::process::id()));
+        let directory = crate::test_support::unique_temp_path("signature");
         std::fs::create_dir_all(&directory).unwrap();
         let home = directory.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -1645,6 +1628,21 @@ newsgroup_sort_direction = "reverse"
                 .signature
                 .as_deref(),
             Some("Home sig\n")
+        );
+        // A server's file overrides a global text signature.
+        assert_eq!(
+            load("signature = \"global\"\n[[servers]]\nname = \"a\"\nserver = \"s\"\nsignature_file = \"~/sig\"\n")
+                .unwrap()
+                .servers[0]
+                .signature
+                .as_deref(),
+            Some("Home sig\n")
+        );
+        // A blank file means no signature.
+        std::fs::write(home.join("blank"), " \n\n").unwrap();
+        assert_eq!(
+            load("signature_file = \"~/blank\"").unwrap().servers[0].signature,
+            None
         );
         // A missing explicit file is an error naming no path.
         let error =

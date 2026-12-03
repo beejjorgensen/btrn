@@ -104,8 +104,7 @@ mod tests {
     use super::*;
 
     fn scratch_dir(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("btrn-compose-test-{name}-{}", std::process::id()));
+        let directory = crate::test_support::unique_temp_path(&format!("compose-{name}"));
         fs::create_dir_all(&directory).unwrap();
         directory
     }

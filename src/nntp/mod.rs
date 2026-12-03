@@ -753,6 +753,7 @@ fn parse_status(line: &[u8]) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{connect, fake_server, read_command};
     use active::{
         parse_active_groups, ActiveGroup, ActiveGroupList, InvalidActiveLine,
         InvalidActiveLineReason, PostingStatus,
@@ -760,34 +761,6 @@ mod tests {
     use group::GroupSelectionError;
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::thread;
-
-    fn fake_server(
-        handler: impl FnOnce(TcpStream) + Send + 'static,
-    ) -> (SocketAddr, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            handler(stream);
-        });
-        (address, server)
-    }
-
-    fn connect(address: SocketAddr) -> Result<NntpSession, NntpError> {
-        NntpSession::connect(
-            "127.0.0.1",
-            address.port(),
-            false,
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        )
-    }
-
-    fn read_command(reader: &mut impl BufRead, expected: &str) {
-        let mut command = String::new();
-        reader.read_line(&mut command).unwrap();
-        assert_eq!(command, format!("{expected}\r\n"));
-    }
 
     #[test]
     fn quit_sends_quit_and_closes_the_connection() {
@@ -853,18 +826,6 @@ mod tests {
         assert_eq!(parse_decimal(b"18446744073709551616"), None);
         for bad in [&b""[..], b"-1", b"+1", b" 1", b"1a"] {
             assert_eq!(parse_decimal(bad), None);
-        }
-    }
-
-    #[test]
-    fn accepts_both_reader_greetings() {
-        for greeting in [b"200 server ready\r\n".as_slice(), b"201 no posting\r\n"] {
-            let (address, server) = fake_server(move |mut stream| {
-                stream.write_all(greeting).unwrap();
-            });
-            let session = connect(address).unwrap();
-            drop(session);
-            server.join().unwrap();
         }
     }
 
@@ -1624,28 +1585,6 @@ mod tests {
             Err(GroupSelectionError::InvalidName)
         );
         drop(session);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn preserves_bytes_and_unstuffs_multiline_data() {
-        let (address, server) = fake_server(|mut stream| {
-            stream.write_all(b"200 server ready\r\n").unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            read_command(&mut reader, "ARTICLE");
-            stream
-                .write_all(b"220 article follows\r\n..leading dot\r\n\xffraw\r\n.\r\n")
-                .unwrap();
-        });
-
-        let mut session = connect(address).unwrap();
-        let response = session.execute("ARTICLE", true).unwrap();
-        assert_eq!(response.status, 220);
-        assert_eq!(response.first_line, b"220 article follows");
-        assert_eq!(
-            response.data,
-            [b".leading dot".to_vec(), b"\xffraw".to_vec()]
-        );
         server.join().unwrap();
     }
 

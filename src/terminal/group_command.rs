@@ -366,13 +366,10 @@ mod tests {
     use super::*;
     use crate::nntp::active::{ActiveGroup, PostingStatus};
     use crate::persistence::newsrc::NewsrcState;
+    use crate::terminal::key;
 
     const INVERSE: &str = "\u{1b}[7m";
     const RESET: &str = "\u{1b}[0m";
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
 
     fn results(count: usize, height: u16) -> CommandResults {
         CommandResults::new(
@@ -516,7 +513,7 @@ mod tests {
     #[test]
     fn single_page_fits_exactly_and_one_more_row_adds_a_page() {
         // Height 10: page one holds 5 rows before the blank and return prompt.
-        assert_eq!(result_pages(5, 10), [0..5]);
+        assert_eq!(result_pages(5, 10), vec![0..5]);
         assert_eq!(result_pages(6, 10), [0..5, 5..6]);
         // A full continue page (6 rows) would leave an empty final page.
         assert_eq!(result_pages(7, 10), [0..6, 6..7]);
@@ -532,13 +529,13 @@ mod tests {
 
     #[test]
     fn zero_results_are_one_empty_page() {
-        assert_eq!(result_pages(0, 10), [0..0]);
-        assert_eq!(result_pages(0, 1), [0..0]);
+        assert_eq!(result_pages(0, 10), vec![0..0]);
+        assert_eq!(result_pages(0, 1), vec![0..0]);
     }
 
     #[test]
     fn page_size_follows_terminal_height() {
-        assert_eq!(result_pages(19, 24), [0..19]);
+        assert_eq!(result_pages(19, 24), vec![0..19]);
         assert_eq!(result_pages(20, 24), [0..19, 19..20]);
         assert_eq!(result_pages(3, 6), [0..2, 2..3]);
         // Too short for the header: still one row per page.

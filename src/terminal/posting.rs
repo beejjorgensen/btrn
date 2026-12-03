@@ -604,6 +604,7 @@ fn outgoing_article(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::key;
 
     #[test]
     fn resends_and_sends_after_an_edit_reuse_the_first_message_id() {
@@ -628,10 +629,6 @@ mod tests {
         let after_edit = message_id_line(&outgoing_article(&edited, &[], &mut message_id, "d3"));
         assert_eq!(resent, sent);
         assert_eq!(after_edit, sent);
-    }
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     fn capabilities(lines: &[&str]) -> ServerCapabilities {

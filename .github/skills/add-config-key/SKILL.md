@@ -16,12 +16,12 @@ A key is normally a per-server setting: accepted at the top level and in
 each `[[servers]]` entry, which overrides it. Steps 3-5 cover that case. A
 key that belongs only at the top level (like `default_server`) or only in an
 entry (like `name`) is instead an own field of `ConfigFile` or `ServerEntry`
-in their `settings_table!` invocations, listed in `GLOBAL_ONLY_KEYS` or
-`SERVER_ONLY_KEYS`, and handled in `ServerConfigs::from_toml`.
+in their `settings_table!` invocations, and handled in
+`ServerConfigs::from_toml`.
 
 1. Add the field to `pub struct Config`, with a `///` comment if its meaning is not obvious from the name. Use the type the code wants (`Duration`, `Vec<String>`, `usize`), not the TOML type.
 2. Set its default in `Config::with_paths`. Every `Config` is built there, so this is the only place defaults live.
-3. Add the TOML name to `SETTING_KEYS` and bump the array length, as in `[&str; 19]`. Unknown-key errors and line numbers depend on this list.
+3. Add the TOML name to `SETTING_KEYS` in the tests module and bump the array length. That test checks every shared key is accepted at both levels.
 4. Add an `Option<...>` field with the same name to `struct Settings`, and to the shared field list and the `into_parts` body in the `settings_table!` macro, using the TOML-facing type:
    * a port uses `NonZeroU16`;
    * seconds, and sizes that must be positive, use `NonZeroU64` or `NonZeroUsize`; a size where `0` means off uses `usize`;

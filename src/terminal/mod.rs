@@ -26,3 +26,9 @@ pub(crate) fn is_modified_character(key: &KeyEvent) -> bool {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
+
+/// A key press with no modifiers, for tests.
+#[cfg(test)]
+pub(crate) fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
