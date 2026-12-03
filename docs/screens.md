@@ -182,8 +182,10 @@ Keys:
   wrapping ([runtime](./runtime.md#multiple-servers--implemented)). With only
   one server, either key reconnects to it and reloads its groups.
 
-Other Ctrl-letter keys, except Ctrl-C, do nothing; they never act as the
-plain letter.
+On every screen, Ctrl- and Alt-character keys that are not bound do nothing;
+they never act as the plain character (`is_modified_character` in
+`src/terminal/mod.rs`). The bound ones are Ctrl-C everywhere, Ctrl-N and
+Ctrl-P here, and Ctrl-R in the article view.
 
 The `<` and `>` keys mean the literal characters, not the arrow keys.
 

@@ -17,3 +17,12 @@ pub(crate) fn is_interrupt(key: &KeyEvent) -> bool {
         && key.code == KeyCode::Char('c')
         && key.modifiers.contains(KeyModifiers::CONTROL)
 }
+
+/// A character typed with Ctrl or Alt. Key mappers ignore these unless they
+/// bind the combination, so Ctrl-U is not taken for `u`.
+pub(crate) fn is_modified_character(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}

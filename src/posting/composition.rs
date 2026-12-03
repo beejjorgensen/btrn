@@ -143,6 +143,13 @@ pub fn parse_composition(bytes: &[u8]) -> ParsedComposition {
         errors.push(CompositionError::MissingSeparator);
     }
     let header_end = separator.unwrap_or(lines.len());
+    // A carriage return inside a body line cannot be sent: it would end the
+    // line on the wire. Other body control characters are allowed.
+    for (index, line) in lines.iter().enumerate().skip(header_end) {
+        if line.contains('\r') {
+            errors.push(CompositionError::ControlCharacter(index + 1));
+        }
+    }
 
     let mut raw_headers: Vec<(String, String)> = Vec::new();
     for (index, line) in lines[..header_end].iter().enumerate() {
@@ -400,6 +407,14 @@ mod tests {
         assert_eq!(
             errors("Newsgroups: a.b\nSubject:\ts\nFrom: u@example.com\r\n\nb\n"),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn rejects_a_carriage_return_inside_a_body_line() {
+        assert_eq!(
+            errors("Newsgroups: a.b\nSubject: s\nFrom: u@example.com\n\nok\r\nbad\rline\n"),
+            ["ERROR: line 6 contains a control character."]
         );
     }
 

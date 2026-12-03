@@ -48,15 +48,18 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
     if crate::terminal::is_interrupt(&key) {
         return GroupSelectorOperation::Quit;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        // Other Ctrl+character keys must not act as the plain character,
+    if crate::terminal::is_modified_character(&key) {
+        // Other Ctrl or Alt characters must not act as the plain character,
         // such as a row's selection letter.
-        match key.code {
-            KeyCode::Char('n') => return GroupSelectorOperation::NextServer,
-            KeyCode::Char('p') => return GroupSelectorOperation::PreviousServer,
-            KeyCode::Char(_) => return GroupSelectorOperation::Ignore,
-            _ => {}
-        }
+        return match key.code {
+            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => {
+                GroupSelectorOperation::NextServer
+            }
+            KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
+                GroupSelectorOperation::PreviousServer
+            }
+            _ => GroupSelectorOperation::Ignore,
+        };
     }
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => GroupSelectorOperation::Quit,
@@ -94,6 +97,9 @@ fn order_operation_for_key(key: KeyEvent) -> OrderOperation {
     }
     if crate::terminal::is_interrupt(&key) {
         return OrderOperation::Quit;
+    }
+    if crate::terminal::is_modified_character(&key) {
+        return OrderOperation::Ignore;
     }
     match key.code {
         KeyCode::Char('n') => OrderOperation::Choose(GroupSortKey::Natural),
@@ -634,7 +640,8 @@ fn render_group_list(
         page.end_index,
         screen.groups.rows.len(),
     );
-    selector::write_line(output, "Newsgroups", false, width, true)?;
+    const TITLE: &str = "Newsgroups";
+    selector::write_line(output, TITLE, false, width, true)?;
     // `write_line` replaces control characters in the server name.
     let server = if screen.server.is_empty() {
         String::new()
@@ -645,7 +652,9 @@ fn render_group_list(
         output,
         &format!("{server}       {} groups", screen.groups.rows.len()),
         true,
-        width,
+        // The rest of the row after the title, so the header never wraps
+        // and pushes the rows below the marks and cursor.
+        width.saturating_sub(TITLE.len() as u16),
         false,
     )?;
     if height > 1 {
@@ -1081,6 +1090,9 @@ mod tests {
             operation_for_key(control('a')),
             GroupSelectorOperation::Ignore
         );
+        let alt = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::ALT);
+        assert_eq!(operation_for_key(alt('n')), GroupSelectorOperation::Ignore);
+        assert_eq!(operation_for_key(alt('a')), GroupSelectorOperation::Ignore);
         assert_eq!(
             operation_for_key(control('c')),
             GroupSelectorOperation::Quit
@@ -1116,6 +1128,26 @@ mod tests {
         assert!(
             rendered.contains("\u{1b}[7mNewsgroups\u{1b}[0m  eternal\u{fffd}       2 groups\r\n")
         );
+    }
+
+    #[test]
+    fn a_long_server_name_does_not_wrap_the_header() {
+        let newsrc = subscribed_newsrc(2);
+        let mut screen = GroupSelectorScreen::new(groups(2), &newsrc, GroupOrder::default());
+        screen.server = "news.a-very-long-server-name.example".to_owned();
+        let pages = group_pages(&screen.groups, 8);
+        for width in [5, 10, 30] {
+            let mut output = Vec::new();
+            render_group_list(&mut output, &screen, &newsrc, &pages, width, 8).unwrap();
+            let rendered = String::from_utf8(output).unwrap();
+            let header = rendered.split("\r\n").next().unwrap();
+            let text = header.replace("\u{1b}[7m", "").replace("\u{1b}[0m", "");
+            let text = text.rsplit('H').next().unwrap();
+            assert!(
+                text.chars().count() <= usize::from(width),
+                "{width}: {text:?}"
+            );
+        }
     }
 
     /// One subscribed, entirely unread group per count, named `n.<count>`.
@@ -1370,6 +1402,12 @@ mod tests {
 
     #[test]
     fn order_question_keys() {
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                order_operation_for_key(KeyEvent::new(KeyCode::Char('n'), modifiers)),
+                OrderOperation::Ignore
+            );
+        }
         assert_eq!(
             order_operation_for_key(key(KeyCode::Esc)),
             OrderOperation::Cancel

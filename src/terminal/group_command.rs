@@ -113,6 +113,9 @@ pub(crate) fn results_operation_for_key(key: KeyEvent) -> ResultsOperation {
     if crate::terminal::is_interrupt(&key) {
         return ResultsOperation::Quit;
     }
+    if crate::terminal::is_modified_character(&key) {
+        return ResultsOperation::Ignore;
+    }
     match key.code {
         KeyCode::Char(' ') => ResultsOperation::Advance,
         KeyCode::Char('q') | KeyCode::Esc => ResultsOperation::SkipToEnd,
@@ -435,6 +438,10 @@ mod tests {
 
     #[test]
     fn results_keys_map_to_paging_operations() {
+        assert_eq!(
+            results_operation_for_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT)),
+            ResultsOperation::Ignore
+        );
         assert_eq!(
             results_operation_for_key(key(KeyCode::Char(' '))),
             ResultsOperation::Advance

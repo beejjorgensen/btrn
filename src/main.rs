@@ -84,7 +84,10 @@ fn main() {
     for group in groups.groups {
         println!(
             "{} {} {} {:?}",
-            group.name, group.first_article, group.last_article, group.posting_status
+            cli::printable(&group.name),
+            group.first_article,
+            group.last_article,
+            group.posting_status
         );
     }
 }
@@ -418,14 +421,8 @@ fn present_one_article(
     };
     let layout = terminal::article_view::ArticleLayout::new(&context, &decoded, width);
     let mut stdout = io::stdout().lock();
-    if let Err(error) = terminal::article_view::present_article(
-        &mut stdout,
-        state,
-        &context,
-        &layout,
-        width,
-        layout.full_height(),
-    ) {
+    if let Err(error) = terminal::article_view::print_article(&mut stdout, state, &context, &layout)
+    {
         fail(error);
     }
     drop(stdout);

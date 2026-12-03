@@ -196,6 +196,12 @@ fn decode_quoted_printable(body: &[u8], issues: &mut Vec<DecodeIssue>) -> Vec<u8
             index += 1;
             continue;
         }
+        // A final `=` is a soft line break whose line break was removed
+        // with the body's last CRLF.
+        if index + 1 == body.len() {
+            index += 1;
+            continue;
+        }
         if body.get(index + 1..index + 3) == Some(b"\r\n") {
             index += 3;
             continue;
@@ -434,24 +440,28 @@ fn split_multipart(body: &[u8], boundary: &[u8]) -> Option<Vec<Vec<u8>>> {
         return None;
     }
     let mut parts = Vec::new();
-    let mut current = None::<Vec<u8>>;
+    // The part being collected and whether it has any line yet. A part may
+    // start with the blank line that ends its (empty) header block, so an
+    // empty part is not the same as a part with no lines.
+    let mut current = None::<(Vec<u8>, bool)>;
     let marker = [b"--".as_slice(), boundary].concat();
     let closing_marker = [marker.as_slice(), b"--"].concat();
     for line in body.split(|byte| *byte == b'\n') {
         let line = trim_cr(line);
         if line == marker || line == closing_marker {
-            if let Some(part) = current.take() {
+            if let Some((part, _)) = current.take() {
                 parts.push(part);
             }
             if line == closing_marker {
                 return Some(parts);
             }
-            current = Some(Vec::new());
-        } else if let Some(part) = current.as_mut() {
-            if !part.is_empty() {
+            current = Some((Vec::new(), false));
+        } else if let Some((part, has_lines)) = current.as_mut() {
+            if *has_lines {
                 part.push(b'\n');
             }
             part.extend_from_slice(line);
+            *has_lines = true;
         }
     }
     None
@@ -755,6 +765,29 @@ mod tests {
             issue,
             DecodeIssue::MalformedTransferEncoding { encoding } if encoding == "quoted-printable"
         )));
+    }
+
+    #[test]
+    fn a_final_quoted_printable_soft_break_is_not_malformed() {
+        let decoded = decode_article(&article(
+            &[
+                (b"Content-Type", b"text/plain; charset=utf-8"),
+                (b"Content-Transfer-Encoding", b"quoted-printable"),
+            ],
+            b"line one\r\nends softly=",
+        ));
+        assert_eq!(decoded.body, "line one\nends softly");
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+    }
+
+    #[test]
+    fn a_multipart_part_without_headers_is_plain_text() {
+        let decoded = decode_article(&article(
+            &[(b"Content-Type", b"multipart/mixed; boundary=\"b\"")],
+            b"--b\r\n\r\nno headers here\r\n--b--",
+        ));
+        assert_eq!(decoded.body, "no headers here");
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
     }
 
     #[test]

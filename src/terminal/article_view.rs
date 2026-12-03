@@ -162,7 +162,6 @@ impl ArticleLayout {
         }
     }
 
-    #[cfg(test)]
     pub fn rows(&self) -> &[String] {
         &self.rows
     }
@@ -301,10 +300,13 @@ fn header_lines(
             })
             .collect();
     }
+    // A repeated header shows its last occurrence, as single-value lookups
+    // do everywhere (see `RawArticle::header`).
     let header = |name: &str| {
         article
             .headers
             .iter()
+            .rev()
             .find(|header| header.name.eq_ignore_ascii_case(name))
             .map(|header| header.value.replace('\t', " "))
     };
@@ -508,6 +510,28 @@ pub fn present_article(
         .map_err(PresentArticleError::State)
 }
 
+/// Writes the article's rows as plain lines, without screen control,
+/// paging, the thread hierarchy or the prompt, for `--article` output that
+/// may be piped. Marks the article read only after the output is flushed.
+pub fn print_article(
+    output: &mut impl Write,
+    state: &mut SessionState,
+    context: &ArticleViewContext<'_>,
+    layout: &ArticleLayout,
+) -> Result<(), PresentArticleError> {
+    let mut write = || -> io::Result<()> {
+        for row in layout.rows() {
+            output.write_all(row.as_bytes())?;
+            output.write_all(b"\n")?;
+        }
+        output.flush()
+    };
+    write().map_err(PresentArticleError::Render)?;
+    state
+        .mark_article_read(context.group, context.article_number)
+        .map_err(PresentArticleError::State)
+}
+
 #[derive(Debug)]
 pub enum PresentArticleError {
     Render(io::Error),
@@ -642,6 +666,31 @@ mod tests {
         assert!(text.contains("Subject: hello there\u{fffd}[31m"));
         assert!(text.contains("body"));
         assert!(text.contains("End of art 9 (of 42) [npq]"));
+    }
+
+    #[test]
+    fn prints_plain_rows_without_screen_control() {
+        let mut state = SessionState::default();
+        let mut output = TestWriter::default();
+        let article = sample_article();
+        let layout = ArticleLayout::new(&context("comp.test"), &article, 80);
+        print_article(&mut output, &mut state, &context("comp.test"), &layout).unwrap();
+
+        assert!(state.is_read("comp.test", 9));
+        let text = String::from_utf8(output.bytes).unwrap();
+        assert!(!text.contains('\x1b'), "{text:?}");
+        assert!(!text.contains('\r'), "{text:?}");
+        assert!(text.contains("Subject: hello there"));
+        assert!(text.ends_with("body\n"), "{text:?}");
+        assert!(!text.contains("End of art"));
+
+        let mut state = SessionState::default();
+        let mut failing = TestWriter {
+            fail_flush: true,
+            ..TestWriter::default()
+        };
+        assert!(print_article(&mut failing, &mut state, &context("comp.test"), &layout).is_err());
+        assert!(!state.is_read("comp.test", 9));
     }
 
     #[test]
@@ -934,6 +983,27 @@ mod tests {
                 "Date: b",
             ]
         );
+    }
+
+    #[test]
+    fn a_repeated_header_shows_its_last_occurrence() {
+        let layout = ArticleLayout::new(
+            &context("comp.test"),
+            &article(
+                &[
+                    ("From", "first@example"),
+                    ("Subject", "first"),
+                    ("From", "last@example"),
+                    ("Subject", "last"),
+                ],
+                "body",
+            ),
+            80,
+        );
+        let rows = layout.rows().join("\n");
+        assert!(rows.contains("From: last@example"), "{rows}");
+        assert!(rows.contains("Subject: last"), "{rows}");
+        assert!(!rows.contains("first"), "{rows}");
     }
 
     #[test]

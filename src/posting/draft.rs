@@ -38,6 +38,7 @@ pub fn compose_followup(
             article
                 .headers
                 .iter()
+                .rev()
                 .find(|header| header.name.eq_ignore_ascii_case(name))
                 .map(|header| header.value.as_str()),
         )
@@ -353,6 +354,33 @@ mod tests {
         let draft = compose_new_thread("comp.misc", "New", &full_identity());
         assert!(draft.text.ends_with("Keywords:\n\n"));
         assert!(!draft.text.contains("-- "));
+    }
+
+    #[test]
+    fn a_repeated_header_uses_its_last_occurrence() {
+        let draft = quoted_followup(
+            &article(
+                &[
+                    ("Newsgroups", "first.group"),
+                    ("Subject", "First"),
+                    ("Message-ID", "<first@example>"),
+                    ("Newsgroups", "last.group"),
+                    ("Subject", "Last"),
+                    ("Message-ID", "<last@example>"),
+                ],
+                "q",
+            ),
+            &full_identity(),
+        );
+        assert_eq!(
+            template_line(&draft, "Newsgroups"),
+            "Newsgroups: last.group"
+        );
+        assert_eq!(template_line(&draft, "Subject"), "Subject: Re: Last");
+        assert_eq!(
+            draft.references,
+            [MessageId::parse(b"<last@example>").unwrap()]
+        );
     }
 
     fn template_line(draft: &Draft, name: &str) -> String {

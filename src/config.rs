@@ -2,7 +2,7 @@ use crate::state::group_selector::{GroupSortKey, SortDirection};
 use serde::Deserialize;
 use std::num::{NonZeroU16, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// One server's effective settings: the defaults, then the global keys of
@@ -466,29 +466,17 @@ fn config_error(input: &str, error: &toml::de::Error) -> ConfigError {
             .count()
             + 1
     });
-    match input.parse::<toml::Table>() {
-        Err(_) => ConfigError::InvalidLine { line_number },
-        Ok(table) if has_unknown_key(&table) => ConfigError::UnknownKey { line_number },
-        Ok(_) => ConfigError::InvalidValue { line_number },
+    if input.parse::<toml::Table>().is_err() {
+        return ConfigError::InvalidLine { line_number };
     }
-}
-
-/// Whether the top level or any `[[servers]]` entry has a key not accepted
-/// there.
-fn has_unknown_key(table: &toml::Table) -> bool {
-    let unknown = |table: &toml::Table, own_keys: &[&str]| {
-        table
-            .keys()
-            .any(|key| !SETTING_KEYS.contains(&key.as_str()) && !own_keys.contains(&key.as_str()))
-    };
-    let unknown_in_entry = match table.get("servers") {
-        Some(toml::Value::Array(entries)) => entries.iter().any(|entry| match entry {
-            toml::Value::Table(entry) => unknown(entry, &SERVER_ONLY_KEYS),
-            _ => false,
-        }),
-        _ => false,
-    };
-    unknown(table, &GLOBAL_ONLY_KEYS) || unknown_in_entry
+    // The kind must come from the same error as the line. The message is
+    // only inspected here, never shown: serde's unknown-field message names
+    // the key, not its value.
+    if error.message().starts_with("unknown field") {
+        ConfigError::UnknownKey { line_number }
+    } else {
+        ConfigError::InvalidValue { line_number }
+    }
 }
 
 impl Settings {
@@ -854,8 +842,12 @@ fn resolve_password_command(command: &[String]) -> Result<String, ConfigError> {
     if program.is_empty() {
         return Err(ConfigError::PasswordCommandStart);
     }
+    // Only stdout, the password, is captured. The command shares the
+    // terminal's stdin and stderr so it can prompt, as for a passphrase.
     let output = Command::new(program)
         .args(arguments)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
         .output()
         .map_err(|_| ConfigError::PasswordCommandStart)?;
     if !output.status.success() {
@@ -994,6 +986,15 @@ mod tests {
         assert!(matches!(
             apply("[server]\nhost = \"x\"\n"),
             Err(ConfigError::InvalidValue { .. })
+        ));
+        // With problems in two tables, the kind matches the line reported.
+        let mixed =
+            "[[servers]]\nname = \"a\"\nport = \"x\"\n[[servers]]\nname = \"b\"\nmystery = 1\n";
+        assert!(matches!(
+            apply(mixed),
+            Err(ConfigError::InvalidValue {
+                line_number: Some(3)
+            })
         ));
     }
 

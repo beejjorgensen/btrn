@@ -147,7 +147,20 @@ impl NewsrcState {
         output
     }
 
+    /// Replaces the file at `path` through a temporary file and a rename.
+    /// A symlinked newsrc stays a symlink: its target is replaced. The new
+    /// file keeps the old file's permissions.
     pub fn write_atomic(&self, path: &Path) -> io::Result<()> {
+        let resolved;
+        let path = if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+            resolved = fs::canonicalize(path)?;
+            resolved.as_path()
+        } else {
+            path
+        };
+        let existing_permissions = fs::metadata(path)
+            .ok()
+            .map(|metadata| metadata.permissions());
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -174,10 +187,17 @@ impl NewsrcState {
         };
 
         let write_result = (|| {
+            if let Some(permissions) = existing_permissions {
+                file.set_permissions(permissions)?;
+            }
             file.write_all(self.serialize().as_bytes())?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&temporary_path, path)
+            fs::rename(&temporary_path, path)?;
+            // Make the rename itself durable.
+            #[cfg(unix)]
+            fs::File::open(parent)?.sync_all()?;
+            Ok(())
         })();
         if write_result.is_err() {
             let _ = fs::remove_file(&temporary_path);
@@ -680,6 +700,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn writing_keeps_a_symlink_and_the_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = temporary_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("real-newsrc");
+        let link = directory.join("newsrc");
+        fs::write(&target, "old: 1\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        NewsrcState::parse("new: 1-2\n")
+            .state
+            .write_atomic(&link)
+            .unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new: 1-2\n");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn subscribe_and_save_does_not_rewrite_for_a_subscribed_group() {
         use std::os::unix::fs::MetadataExt;
 

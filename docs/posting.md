@@ -396,7 +396,8 @@ The composition is checked for correctness and completeness:
 * `From` is present and parses as an address.
 * Every header line has a valid `Name:` form, and no header appears more
   than once.
-* No header line contains a control character other than tab.
+* No header line contains a control character other than tab, and no body
+  line contains a carriage return.
 * No rejected header (`Control`, `Also-Control`, `Supersedes`,
   `Approved`, `Cancel-Key`) has a value.
 * A blank line separates the headers from the body.

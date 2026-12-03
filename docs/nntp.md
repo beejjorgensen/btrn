@@ -99,7 +99,7 @@ For username/password authentication:
 If a password command is configured:
 
 * execute the configured executable with the configured arguments only when credentials are needed;
-* capture stdout as the password;
+* capture stdout as the password, leaving stdin and stderr on the terminal so the command can prompt;
 * remove a trailing newline;
 * reject empty output;
 * reject command start failure and non-zero exit status with an authentication-error result;

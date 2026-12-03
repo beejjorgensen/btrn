@@ -218,7 +218,7 @@ Saving must keep the groups in their file order. A group that is not yet in
 the newsrc, whether subscribed or marked read, is added at the end. Display
 order is chosen separately by the newsgroup selector.
 
-Updates should be based on server article numbers, but article numbers from different groups must be stored separately. Writes to disk should use a same-directory temporary file, flush it, and atomically replace the destination. Persist only subscription markers and read ranges; article metadata and bodies must never be serialized. Preserve comments or formatting only if a round-trip-preserving parser is added.
+Updates should be based on server article numbers, but article numbers from different groups must be stored separately. Writes to disk use a temporary file in the same directory, flush it, and atomically rename it over the destination (`write_atomic`). A symlinked newsrc stays a symlink: its target is replaced. The new file keeps the old file's permissions. Persist only subscription markers and read ranges; article metadata and bodies must never be serialized. Preserve comments or formatting only if a round-trip-preserving parser is added.
 
 The initial newsrc format is:
 

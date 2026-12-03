@@ -261,15 +261,8 @@ mod tests {
             text_width: 72,
         };
         let layout = crate::terminal::article_view::ArticleLayout::new(&context, &decoded, 80);
-        crate::terminal::article_view::present_article(
-            &mut rendered,
-            &mut state,
-            &context,
-            &layout,
-            80,
-            layout.full_height(),
-        )
-        .unwrap();
+        crate::terminal::article_view::print_article(&mut rendered, &mut state, &context, &layout)
+            .unwrap();
         assert!(state.is_read("comp.test", target));
         assert!(String::from_utf8(rendered).unwrap().contains("hello"));
         server.join().unwrap();

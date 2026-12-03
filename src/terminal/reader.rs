@@ -141,6 +141,12 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
     if crate::terminal::is_interrupt(&key) {
         return ReaderOperation::Interrupt;
     }
+    let restart = screen == ReaderScreen::Article
+        && key.code == KeyCode::Char('r')
+        && key.modifiers == KeyModifiers::CONTROL;
+    if crate::terminal::is_modified_character(&key) && !restart {
+        return ReaderOperation::Ignore;
+    }
     match (screen, key.code) {
         (_, KeyCode::Esc) => ReaderOperation::Quit,
         (_, KeyCode::Char('c')) => ReaderOperation::CatchUp,
@@ -1657,6 +1663,43 @@ mod tests {
         assert_eq!(roots, [1]);
         assert_eq!(reader.marked_threads, BTreeSet::from([1]));
         assert!(reader.reading_threads.is_empty());
+    }
+
+    #[test]
+    fn ctrl_and_alt_characters_are_not_taken_for_the_plain_key() {
+        for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
+            for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                for letter in ['u', 'q', 'n', 'p', 'a', 'J', ' '] {
+                    assert_eq!(
+                        operation_for_key(screen, KeyEvent::new(KeyCode::Char(letter), modifiers)),
+                        ReaderOperation::Ignore,
+                        "{screen:?} {modifiers:?} {letter:?}"
+                    );
+                }
+            }
+        }
+        // The bound combinations still work.
+        let control = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, control('r')),
+            ReaderOperation::RestartArticle(HeaderMode::Filtered)
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, control('r')),
+            ReaderOperation::Ignore
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, control('c')),
+            ReaderOperation::Interrupt
+        );
+        // Ctrl with a non-character key keeps its meaning.
+        assert_eq!(
+            operation_for_key(
+                ReaderScreen::Article,
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL)
+            ),
+            ReaderOperation::CloseArticle
+        );
     }
 
     #[test]

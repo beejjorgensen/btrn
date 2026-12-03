@@ -69,15 +69,21 @@ impl Arguments {
                             .ok_or("--thread-root requires a positive article number")?,
                     );
                 }
+                // A mistyped option must not be taken for the host.
+                _ if argument.starts_with('-') => {
+                    return Err(format!("unknown option: {}", printable(&argument)));
+                }
                 _ if parsed.host.is_none() => parsed.host = Some(argument),
                 _ if parsed.port.is_none() => {
                     parsed.port = Some(
                         argument
                             .parse::<u16>()
-                            .map_err(|_| format!("unexpected argument: {argument}"))?,
+                            .ok()
+                            .filter(|port| *port > 0)
+                            .ok_or_else(|| format!("invalid port: {}", printable(&argument)))?,
                     );
                 }
-                _ => return Err(format!("unexpected argument: {argument}")),
+                _ => return Err(format!("unexpected argument: {}", printable(&argument))),
             }
         }
         parsed.check_combinations()?;
@@ -194,7 +200,7 @@ pub fn ignored_rows_report(group: &str, loaded: &LoadedGroupThreads) -> Vec<Stri
 
 /// Server text with control characters replaced by U+FFFD, so it cannot
 /// drive the user's terminal.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control() {
@@ -285,7 +291,16 @@ mod tests {
 
     #[test]
     fn reports_bad_values_duplicates_and_extra_arguments() {
-        assert_eq!(parse(&["host", "x"]).unwrap_err(), "unexpected argument: x");
+        assert_eq!(parse(&["host", "x"]).unwrap_err(), "invalid port: x");
+        assert_eq!(parse(&["host", "0"]).unwrap_err(), "invalid port: 0");
+        assert_eq!(
+            parse(&["--interactve"]).unwrap_err(),
+            "unknown option: --interactve"
+        );
+        assert_eq!(
+            parse(&["host", "-p", "119"]).unwrap_err(),
+            "unknown option: -p"
+        );
         assert_eq!(
             parse(&["host", "1", "extra"]).unwrap_err(),
             "unexpected argument: extra"
