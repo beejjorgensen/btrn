@@ -5,7 +5,7 @@ use crate::state::thread_hierarchy::{
 use crate::state::{SessionState, StateError};
 use crate::terminal::{selector, wrap};
 use crossterm::{
-    cursor::MoveTo,
+    cursor::{MoveTo, MoveToColumn},
     queue,
     style::{Attribute, SetAttribute},
     terminal::{Clear, ClearType},
@@ -393,10 +393,9 @@ pub fn prompt_line(
     page: usize,
     height: u16,
 ) -> String {
-    let (_, shown_through) = layout.page_rows(page, height);
-    let total = layout.rows.len();
-    if shown_through < total {
-        let percent = shown_through.saturating_mul(100) / total;
+    if !is_last_page(layout, page, height) {
+        let (_, shown_through) = layout.page_rows(page, height);
+        let percent = shown_through.saturating_mul(100) / layout.rows.len();
         format!("--MORE--({percent}%)")
     } else {
         format!(
@@ -404,6 +403,39 @@ pub fn prompt_line(
             context.article_number, context.group_last_article
         )
     }
+}
+
+/// Whether `page` shows the article's last row, so its prompt is the
+/// end-of-article prompt rather than `--MORE--`.
+pub fn is_last_page(layout: &ArticleLayout, page: usize, height: u16) -> bool {
+    let (_, shown_through) = layout.page_rows(page, height);
+    shown_through >= layout.rows.len()
+}
+
+/// Rewrites the prompt line the cursor is on with the keys `typed` so far
+/// of a prefixed command such as `_t`: after the inverse end-of-article
+/// `prompt` when `at_end`, else alone in place of `--MORE--`. The prompt is
+/// cut to leave room for `typed`.
+pub fn write_prefix_prompt(
+    output: &mut impl Write,
+    prompt: &str,
+    at_end: bool,
+    typed: &str,
+    width: u16,
+) -> io::Result<()> {
+    queue!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+    let typed_width = u16::try_from(typed.chars().count()).unwrap_or(u16::MAX);
+    if at_end {
+        selector::write_line(
+            output,
+            prompt,
+            false,
+            width.saturating_sub(typed_width),
+            true,
+        )?;
+    }
+    selector::write_line(output, typed, false, width, false)?;
+    output.flush()
 }
 
 /// Renders one page of the article view. Pages past the end are clamped to the
@@ -927,6 +959,47 @@ mod tests {
             prompt_line(&context, &layout, 2, 6),
             "End of art 9 (of 42) [npq]"
         );
+    }
+
+    #[test]
+    fn last_page_agrees_with_the_prompt() {
+        let layout = numbered_layout();
+        let context = context("comp.test");
+        for page in 0..4 {
+            assert_eq!(
+                is_last_page(&layout, page, 6),
+                prompt_line(&context, &layout, page, 6).starts_with("End of art"),
+                "page {page}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefix_keys_follow_the_end_prompt_or_replace_more() {
+        let write = |prompt: &str, at_end: bool, typed: &str, width: u16| {
+            let mut output = Vec::new();
+            write_prefix_prompt(&mut output, prompt, at_end, typed, width).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let clear = "\u{1b}[1G\u{1b}[2K";
+
+        let end = write("End of art 9 (of 42) [npq]", true, "_", 80);
+        assert_eq!(
+            end,
+            format!("{clear}\u{1b}[7mEnd of art 9 (of 42) [npq]\u{1b}[0m_")
+        );
+        let end = write("End of art 9 (of 42) [npq]", true, "_t", 80);
+        assert!(end.ends_with("[npq]\u{1b}[0m_t"), "{end:?}");
+
+        assert_eq!(write("--MORE--(35%)", false, "_", 80), format!("{clear}_"));
+        assert_eq!(
+            write("--MORE--(35%)", false, "_t", 80),
+            format!("{clear}_t")
+        );
+
+        // A narrow terminal cuts the prompt, not the typed keys.
+        let narrow = write("End of art 9 (of 42) [npq]", true, "_", 10);
+        assert!(narrow.ends_with("…\u{1b}[0m_"), "{narrow:?}");
     }
 
     #[test]

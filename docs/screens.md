@@ -591,7 +591,17 @@ Keys:
 * `p`: go back to the previous unread article in the current thread
 * `q`: end the reading run and return to the newsgroup selector, at the
   `--MORE--` prompt or the end-of-article prompt
-* Backspace or `Esc`: return to the thread selector
+* Backspace or `Esc`: return to the thread selector; after `_`, cancel the
+  `_` instead
+* `_t`: return to the thread selector, as Backspace does. The keys are shown
+  as typed, in plain video. At the end-of-article prompt `_` appears directly
+  after the prompt, as `End of art N (of M) [npq]_`; at a `--MORE--` prompt
+  the whole line is replaced by `_`. Any notice after the prompt is removed.
+  `t` then shows `_t` briefly before the thread selector is drawn. After `_`,
+  Backspace or `Esc` redraws the page with its prompt as before (the
+  `--MORE--` prompt reappears), Ctrl-C exits the program, and any other key
+  is ignored, leaving the `_`. Threads marked on the thread selector stay
+  marked while they have unread articles.
 * `r`: redraw
 * Ctrl-R: restart the article from its first page with the usual headers, as
   if just arrived

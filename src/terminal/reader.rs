@@ -10,8 +10,8 @@ use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
 use crate::state::thread_list::ThreadList;
 use crate::state::{LoadedArticle, SessionState, StateError};
 use crate::terminal::article_view::{
-    present_article, prompt_line, render_article_page, ArticleLayout, ArticleViewContext,
-    HeaderMode,
+    is_last_page, present_article, prompt_line, render_article_page, write_prefix_prompt,
+    ArticleLayout, ArticleViewContext, HeaderMode,
 };
 use crate::terminal::group_command::{confirm_operation_for_key, ConfirmOperation};
 use crate::terminal::posting::{run_post, run_unquoted_post, PostKind, PostingExit};
@@ -81,9 +81,57 @@ pub enum ReaderOperation {
     /// `u` in the article view: unsubscribe from the group, then leave it as
     /// `N` on the thread selector does.
     Unsubscribe,
+    /// `_` in the article view: wait for the rest of a prefixed command
+    /// (see [`prefix_operation_for_key`]).
+    BeginPrefix,
     /// Ctrl-C: exit the program from any screen.
     Interrupt,
     Ignore,
+}
+
+/// A key after `_` in the article view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrefixOperation {
+    /// `t`: return to the thread selector.
+    ThreadSelector,
+    /// Backspace or `Esc`: drop the `_` and show the prompt again.
+    Cancel,
+    /// Ctrl-C.
+    Quit,
+    /// Any other key: keep waiting.
+    Ignore,
+}
+
+pub(crate) fn prefix_operation_for_key(key: KeyEvent) -> PrefixOperation {
+    if key.kind != KeyEventKind::Press {
+        return PrefixOperation::Ignore;
+    }
+    if crate::terminal::is_interrupt(&key) {
+        return PrefixOperation::Quit;
+    }
+    match key.code {
+        KeyCode::Char('t')
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            PrefixOperation::ThreadSelector
+        }
+        KeyCode::Backspace | KeyCode::Esc => PrefixOperation::Cancel,
+        _ => PrefixOperation::Ignore,
+    }
+}
+
+/// What follows a key after `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrefixStep {
+    /// Keep the `_` and wait for another key.
+    Wait,
+    /// Redraw the article page with its prompt, as before `_`.
+    Resume,
+    /// The article was closed; show the thread selector.
+    ThreadSelector,
+    Exit(ReaderExit),
 }
 
 pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation {
@@ -110,6 +158,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Backspace) => ReaderOperation::CloseArticle,
         (ReaderScreen::Article, KeyCode::Char(',')) => ReaderOperation::CatchUpSubtree,
         (ReaderScreen::Article, KeyCode::Char('u')) => ReaderOperation::Unsubscribe,
+        (ReaderScreen::Article, KeyCode::Char('_')) => ReaderOperation::BeginPrefix,
         (ReaderScreen::Article, KeyCode::Char('r'))
             if key.modifiers.contains(KeyModifiers::CONTROL) =>
         {
@@ -733,6 +782,42 @@ impl ReaderState {
         }
     }
 
+    /// Applies a key typed after `_` in the article view. `t` closes the
+    /// article as Backspace does, keeping the marks of threads that still
+    /// have unread articles. No answer changes read state.
+    pub(crate) fn answer_prefix(
+        &mut self,
+        state: &SessionState,
+        answer: PrefixOperation,
+    ) -> PrefixStep {
+        match answer {
+            PrefixOperation::ThreadSelector => {
+                self.close_article(state);
+                PrefixStep::ThreadSelector
+            }
+            PrefixOperation::Cancel => PrefixStep::Resume,
+            PrefixOperation::Quit => PrefixStep::Exit(ReaderExit::QuitApplication),
+            PrefixOperation::Ignore => PrefixStep::Wait,
+        }
+    }
+
+    /// The current article page's prompt and whether it is the
+    /// end-of-article prompt, or `None` when no article is shown.
+    fn current_prompt(
+        &self,
+        state: &SessionState,
+        width: u16,
+        height: u16,
+    ) -> Option<(String, bool)> {
+        let number = self.selected_article_number()?;
+        let (context, layout) = self.article_view(state, number, width)?;
+        let page = self.article_page;
+        Some((
+            prompt_line(&context, &layout, page, height),
+            is_last_page(&layout, page, height),
+        ))
+    }
+
     /// `u` in the article view: unsubscribes from the group, leaving its read
     /// state as it is, and leaves the group as `N` does.
     fn unsubscribe(&self, state: &mut SessionState) -> Result<ReaderExit, ReaderStateError> {
@@ -858,6 +943,8 @@ pub(crate) fn run_interactive_in_session(
 ) -> Result<ReaderExit, ReaderError> {
     let mut redraw = true;
     let mut asking_catch_up = false;
+    // `_` was typed in the article view and the next key is awaited.
+    let mut pending_prefix = false;
     loop {
         if redraw {
             match reader_state.screen() {
@@ -935,6 +1022,12 @@ pub(crate) fn run_interactive_in_session(
                 let question = catch_up_question(&reader_state.threads.group_name);
                 write_question(&mut terminal.output, row, &question, width)?;
             }
+            if pending_prefix {
+                let (width, height) = terminal::size()?;
+                if let Some((prompt, at_end)) = reader_state.current_prompt(state, width, height) {
+                    write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_", width)?;
+                }
+            }
             redraw = false;
         }
 
@@ -958,6 +1051,25 @@ pub(crate) fn run_interactive_in_session(
                     redraw = true;
                 }
                 CatchUpStep::Exit(exit) => return Ok(exit),
+            }
+            continue;
+        }
+        if pending_prefix {
+            let answer = prefix_operation_for_key(key);
+            if answer == PrefixOperation::ThreadSelector {
+                // Show the `t` before the thread selector replaces the page.
+                let (width, height) = terminal::size()?;
+                if let Some((prompt, at_end)) = reader_state.current_prompt(state, width, height) {
+                    write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_t", width)?;
+                }
+            }
+            match reader_state.answer_prefix(state, answer) {
+                PrefixStep::Wait => {}
+                PrefixStep::Resume | PrefixStep::ThreadSelector => {
+                    pending_prefix = false;
+                    redraw = true;
+                }
+                PrefixStep::Exit(exit) => return Ok(exit),
             }
             continue;
         }
@@ -1120,6 +1232,13 @@ pub(crate) fn run_interactive_in_session(
                 let question = catch_up_question(&reader_state.threads.group_name);
                 write_question(&mut terminal.output, row, &question, width)?;
                 asking_catch_up = true;
+            }
+            ReaderOperation::BeginPrefix => {
+                let (width, height) = terminal::size()?;
+                if let Some((prompt, at_end)) = reader_state.current_prompt(state, width, height) {
+                    write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_", width)?;
+                    pending_prefix = true;
+                }
             }
             ReaderOperation::Ignore => {}
         }
@@ -1538,6 +1657,99 @@ mod tests {
         assert_eq!(roots, [1]);
         assert_eq!(reader.marked_threads, BTreeSet::from([1]));
         assert!(reader.reading_threads.is_empty());
+    }
+
+    #[test]
+    fn underscore_begins_a_prefix_only_in_the_article_view() {
+        assert_eq!(
+            operation_for_key(ReaderScreen::Article, key(KeyCode::Char('_'))),
+            ReaderOperation::BeginPrefix
+        );
+        // Typed with Shift on most keyboards.
+        assert_eq!(
+            operation_for_key(
+                ReaderScreen::Article,
+                KeyEvent::new(KeyCode::Char('_'), KeyModifiers::SHIFT)
+            ),
+            ReaderOperation::BeginPrefix
+        );
+        assert_eq!(
+            operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('_'))),
+            ReaderOperation::Ignore
+        );
+    }
+
+    #[test]
+    fn keys_after_underscore() {
+        use PrefixOperation as Op;
+        assert_eq!(
+            prefix_operation_for_key(key(KeyCode::Char('t'))),
+            Op::ThreadSelector
+        );
+        assert_eq!(
+            prefix_operation_for_key(key(KeyCode::Backspace)),
+            Op::Cancel
+        );
+        assert_eq!(prefix_operation_for_key(key(KeyCode::Esc)), Op::Cancel);
+        let control = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        assert_eq!(prefix_operation_for_key(control('c')), Op::Quit);
+        assert_eq!(prefix_operation_for_key(control('t')), Op::Ignore);
+        for code in [
+            KeyCode::Char('T'),
+            KeyCode::Char('q'),
+            KeyCode::Char('_'),
+            KeyCode::Char(' '),
+            KeyCode::Enter,
+        ] {
+            assert_eq!(prefix_operation_for_key(key(code)), Op::Ignore, "{code:?}");
+        }
+        let mut release = key(KeyCode::Char('t'));
+        release.kind = KeyEventKind::Release;
+        assert_eq!(prefix_operation_for_key(release), Op::Ignore);
+    }
+
+    #[test]
+    fn underscore_t_returns_to_the_thread_selector_keeping_marks_with_unread() {
+        let mut data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.extend([10, 1]);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("body"));
+        let before = data.clone();
+
+        // Waiting and cancelling keep the article as it was.
+        assert_eq!(
+            reader.answer_prefix(&data, PrefixOperation::Ignore),
+            PrefixStep::Wait
+        );
+        assert_eq!(
+            reader.answer_prefix(&data, PrefixOperation::Cancel),
+            PrefixStep::Resume
+        );
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.selected_article_number(), Some(10));
+        assert_eq!(
+            reader.answer_prefix(&data, PrefixOperation::Quit),
+            PrefixStep::Exit(ReaderExit::QuitApplication)
+        );
+        assert_eq!(data, before);
+
+        // Both threads still have unread articles: both stay marked.
+        assert_eq!(
+            reader.answer_prefix(&data, PrefixOperation::ThreadSelector),
+            PrefixStep::ThreadSelector
+        );
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert_eq!(reader.marked_threads, BTreeSet::from([10, 1]));
+        assert_eq!(data, before);
+
+        // A thread read to the end drops out with its mark.
+        reader.start_reading(&data).unwrap();
+        for number in [10, 11, 12] {
+            data.mark_article_read("comp.test", number).unwrap();
+        }
+        reader.answer_prefix(&data, PrefixOperation::ThreadSelector);
+        assert_eq!(reader.marked_threads, BTreeSet::from([1]));
     }
 
     #[test]
