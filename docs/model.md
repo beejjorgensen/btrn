@@ -113,17 +113,17 @@ The headless thread-list view model is derived from one loaded group and its
 newsrc read ranges. It provides one row per thread with a decoded display
 subject, article numbers, unread count, newest parsed date, and unresolved-parent
 diagnostic. Rows are ordered by newest date first, then newest server article
-number and root article number for deterministic fallback. Selection starts at
-the first unread thread (or the first row when all are read), supports explicit
-index selection, and clamps next/previous movement at the list boundaries.
-This view model does not perform terminal rendering or network I/O.
+number and root article number for deterministic fallback
+(`ThreadList::from_session`). It holds no selection; the thread selector
+keeps its own cursor and marks. This view model does not perform terminal
+rendering or network I/O.
 
 Headless article navigation is created from a loaded thread and its
 group-scoped read ranges. It starts at the first unread article in deterministic
-thread traversal order, or the first article if the thread is fully read. Next
-and previous operations move across all known articles; next/previous unread
-operations skip read articles and do not wrap at either end. Navigation itself
-does not mutate read state.
+thread traversal order, or the first article if the thread is fully read.
+`select_article` moves to a given article; `next_unread_article` and
+`previous_unread_article` skip read articles and do not wrap at either end.
+Navigation itself does not mutate read state.
 
 `plan_subtree_catch_up` in the same module plans the article view's `,`
 command without mutating anything: it returns the selected article and its
@@ -148,7 +148,7 @@ Within one session, an article may be retained in memory for navigation or de-du
 
 ### Read and Selection State — Implemented
 
-Read state is derived from `NewsrcState.read_ranges` and the current server number for each article in a group. An article selected for reading but not yet rendered should not be marked read merely by loading metadata.
+Read state is derived from each group's `NewsrcEntry.read_ranges` and the current server number for each article in a group. An article selected for reading but not yet rendered should not be marked read merely by loading metadata.
 
 An article is marked read only after it has been selected and presented in article view, by an explicit mark-read operation, or when the server reports that it no longer exists (see [screens.md](./screens.md)). This timing should be deterministic and testable.
 
@@ -163,7 +163,7 @@ Pagination is derived layout data, not article or thread state. It should contai
 
 The same thread or article should not contain screen-specific layout fields.
 
-### Relationships — In progress
+### Relationships — Implemented
 
 The intended ownership is:
 

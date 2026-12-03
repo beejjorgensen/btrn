@@ -4,24 +4,26 @@ Status labels are defined in the [documentation index](./README.md).
 
 ## Configuration
 
-### Config — In progress
+### Config — Implemented
 
 `Config` (`src/config.rs`) is one server's effective configuration after
 environment-variable and configuration-file handling. `ServerConfigs` holds
 one `Config` per configured server, in file order; there is always at least
 one. How servers are configured is specified in
-[Multiple servers](#multiple-servers--implemented).
+[Multiple servers](#multiple-servers--implemented). The keys are listed
+below. `Config` also holds derived fields that are not keys, such as
+`config_dir`, which is `.config/btrn` in the home directory (see
+[paths](#paths-and-home-directory--implemented)).
 
 * `name`: the server's name, from its `[[servers]]` entry; only valid there.
 * `server`: NNTP server host name.
-* `port`: server port.
-* `use_tls`: whether to use TLS.
+* `port`: server port. Default: `563` with TLS, `119` without.
+* `use_tls`: whether to use TLS. Default: `true`. TLS is implicit, from
+  connection start.
 * `username`, `password`: optional authentication values.
 * `password_command`: optional command and argument list used to obtain a password.
 * `editor`: optional editor command used when posting; the program is
   found through `PATH`. Default: `vim`.
-* `config_dir`: `.config/btrn` in the home directory (see
-  [paths](#paths-and-home-directory--implemented)).
 * `newsrc`: the server's newsrc file, held as `newsrc_path`. A leading
   `~` means the home directory, and a relative path is relative to
   `config_dir` ([paths](#paths-and-home-directory--implemented)). Default:
@@ -103,8 +105,8 @@ Credentials are configured only in the file in this initial version.
 Like other keys, they may be set globally and are then used by every
 server that does not set its own.
 Configure exactly one of `password` and `password_command` when
-`username` is set. The password command is executed directly, without a
-shell, only when credentials are resolved.
+`username` is set. How the password command is run and how credentials are
+used are specified in [nntp.md](./nntp.md#authentication--in-progress).
 
 For example:
 
@@ -118,13 +120,6 @@ password_command = "pass show usenet/eternal-september"
 
 A file with several servers is shown under
 [Multiple servers](#multiple-servers--implemented).
-
-After capability discovery, configured credentials trigger
-authentication even if the server does not list `AUTHINFO`. `AUTHINFO
-USER` status `281` completes authentication without a password; `381`
-sends `AUTHINFO PASS`; `480` is returned as an authentication challenge.
-Authentication failures report status categories only and never include
-credential arguments or server response text.
 
 The `editor` and `password_command` values (and the editor environment
 variables) can be a string like `"code --wait"`. In that case, split the
@@ -190,7 +185,7 @@ newsgroup_sort_direction = "reverse"
 
 The home directory is `std::env::home_dir()` (`config::home_dir`):
 `USERPROFILE` on Windows, else `HOME` or the account's home directory, else
-the current directory. In a configured path (`newsrc`), a leading `~` alone
+the current directory. In a configured path (`newsrc` or `signature_file`), a leading `~` alone
 or followed by a path separator (`/`, or on Windows also `\`) means the home
 directory (`config::expand_home`). `~name` forms are not expanded. A
 relative path is relative to `config_dir`.
@@ -234,7 +229,7 @@ normalized article-number ranges, for example:
 comp.risks: 1-918
 comp.os.linux.misc: 1-100585
 comp.lang.forth! 1-127386,127391
-alt.folklore.computers: 1-236928,236930-2369322,236930
+alt.folklore.computers: 1-236928,236930-236932
 rec.arts.sf.written: 1-639923
 ```
 

@@ -18,10 +18,10 @@ E2E testing should be feasible and valuable, but it should be layered so that te
    * Verify unknown parents produce `(?)` placeholders, read-context rows attach replies to already-read parents, and a parent fetched by Message-ID replaces its placeholder.
    * Verify the configured newest-unread overview window and on-demand older-range loading.
 
-3. **Terminal state and snapshot tests**
+3. **Terminal state and rendering tests**
    * Separate key handling and screen-state transitions from Crossterm rendering.
    * Test pagination, selection, terminal resizing, marked groups and threads, and article navigation without requiring a live terminal.
-   * Use snapshots for representative rendered frames and layout behavior.
+   * Render representative frames into a byte buffer and compare the rendered strings; there is no snapshot framework.
 
 4. **Full terminal E2E tests**
    * Launch the real binary in a pseudo-terminal against the fake NNTP server.

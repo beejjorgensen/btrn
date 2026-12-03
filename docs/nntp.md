@@ -32,13 +32,10 @@ streaming extensions, or asynchronous cancellation.
 
 The protocol implementation should use CRLF line endings on the wire and should exchange only complete NNTP lines for commands.
 
-* Default to TLS for new configurations.
-* Use port `563` when `use_tls` is true and no explicit port is configured.
-* Use port `119` when `use_tls` is false and no explicit port is configured.
+* Use TLS and the port as configured; the defaults are in [persistence.md](./persistence.md#config--implemented).
 * Never silently fall back from a configured TLS connection to plaintext.
 * Keep the TLS failure separate from authentication failure.
-* Apply a `10`-second connect timeout and a `30`-second socket read/write inactivity timeout by default.
-* These values should be configurable through `Config`; no timeout should be unlimited.
+* Apply the configured connect timeout and socket read/write inactivity timeout; no timeout is unlimited.
 * The read timeout is applied independently to each read or write operation rather than as one lifetime limit for an entire response.
 * A timeout or other socket read/write failure must close the connection, so a late reply is never read as the answer to a later command.
 * One NNTP command and its response should be serialized at a time.
@@ -84,13 +81,15 @@ Compression and STARTTLS are out of scope for implicit-TLS startup. A server req
 
 ### Authentication — In progress
 
-Authentication should occur only after capability or greeting state indicates that NNTP auth is needed or requested.
+When credentials are configured, authenticate after capability discovery,
+even if the server does not list `AUTHINFO` (`open_server` in
+`src/main.rs`).
 
 For username/password authentication:
 
 * send `AUTHINFO USER <username>`;
 * send `AUTHINFO PASS <password>` only after the server accepts the username;
-* never include the password in logs or errors;
+* never include the password in logs or errors; authentication failures report the status category only, never credential arguments or server response text;
 * treat `281` as success;
 * treat `381` after `AUTHINFO USER` as a prompt for `AUTHINFO PASS`;
 * treat `480` as an authentication challenge;
@@ -98,16 +97,15 @@ For username/password authentication:
 
 If a password command is configured:
 
-* execute the configured executable with the configured arguments only when credentials are needed;
+* execute the configured executable with the configured arguments when connecting, never through a shell;
 * capture stdout as the password, leaving stdin and stderr on the terminal so the command can prompt;
 * remove a trailing newline;
-* reject empty output;
-* reject command start failure and non-zero exit status with an authentication-error result;
+* report a command that cannot start, exits with a failure status, or prints no password as a configuration error (`ConfigError`), not an authentication failure;
 * never write the resolved password to config or newsrc.
 
 Username and password values must be passed to NNTP as protocol arguments without shell parsing. The `password_command` array must be passed as an executable plus literal arguments. Shell expansion, pipelines, wildcards, command substitution, and redirection are not supported. If shell behavior is requested in the future, it must be a separate, explicitly named, opt-in feature; it must not be represented by `password_command`.
 
-An unauthenticated server may expose only limited groups. This is a normal server state, not an automatic fatal error. A requested operation may still fail with `480`, in which case it should prompt or re-run authentication and then retry at most once.
+An unauthenticated server may expose only limited groups. This is a normal server state, not an automatic fatal error. A later `480` is returned as an authentication challenge; retrying after it is [planned](#retry-and-reconnect--planned).
 
 ### Low-Level Response Handling — Implemented
 
@@ -171,7 +169,7 @@ When metadata for a group is needed:
 * use `LISTGROUP <name> <start>-<end>` or `HDR` only if overview is unavailable and a complete article-number strategy is still needed;
 * never infer article presence solely from an overview row.
 
-XOVER should accept server-provided field names and fallback to standard NNTP field positions only when `XOVER` output is unnamed. The initial standard field order should be:
+Overview fields are named by `LIST OVERVIEW.FMT`, asked once per session (`NntpSession::overview_format`). A `500`-`502` reply means the standard field order below; any other reply other than `215` is an `OverviewError::UnexpectedStatus`. The standard order is:
 
 1. `Subject`
 2. `From`
@@ -203,11 +201,10 @@ For the initial implementation:
 
 * determine unread server article numbers for the selected group from `NewsrcState`;
 * configure the number of newest unread overview rows to load in `initial_overview_limit`;
-* default `initial_overview_limit` to `10,000`;
-* split requests into ranges no larger than `overview_chunk_size`, defaulting to `1,000`;
+* split requests into ranges no larger than `overview_chunk_size`;
 * perform older-range loads only when the user pages beyond the currently loaded range or explicitly requests a refresh;
 * include the surrounding known article range when required to complete thread roots and parent relationships, then discard or release transient rows that are no longer needed for the active session;
-* also load the `context_overview_limit` (default `500`) newest read article numbers, in the same chunks, so already-read parents are available to the thread tree; these rows change no read state;
+* also load the `context_overview_limit` newest read article numbers, in the same chunks, so already-read parents are available to the thread tree; these rows change no read state;
 * join touching unread and read-context ranges before splitting them into chunks, so read marks interleaved with unread articles do not turn into one request per range; the number of `OVER` requests is set by the span of article numbers, not by how fragmented the newsrc ranges are;
 * build the thread tree once, after every chunk of a group load has arrived;
 * never infer that articles outside the loaded range are read; they are simply not loaded.
@@ -302,7 +299,7 @@ posting is allowed. It exposes one method per operation, each returning a
 typed result:
 
 * `connect`, `mode_reader`, `discover_capabilities`, `authenticate`;
-* `list_active`, `group_posting_status`, `select_group`;
+* `list_active`, `list_active_groups`, `group_posting_status`, `select_group`;
 * `overview_format`, `list_overview`;
 * `article_headers`, `article_body`, `article_headers_by_id`;
 * `post`.

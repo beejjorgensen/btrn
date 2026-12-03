@@ -1,6 +1,6 @@
 # Terminal coverage
 
-State and snapshots:
+State and rendering:
 
 - Newsgroup letter selection and multiple marks
 - Page overflow and terminal-height changes

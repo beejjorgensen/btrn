@@ -4,7 +4,7 @@ Status labels are defined in the [documentation index](./README.md).
 
 ## Posting — Implemented
 
-If the user is at the article view prompt (either the `MORE` prompt or
+If the user is at the article view prompt (either the `--MORE--` prompt or
 the end-of-article prompt), they can hit `F` (capital `F`) to post a
 followup to the article being viewed, quoting it, or `f` (lowercase) to
 post a followup without quoting or start a new thread (see
@@ -14,7 +14,7 @@ Posting never changes read state or newsrc.
 
 Every posting screen's text (the questions, warnings, error messages, and
 the messages above the finalization menu) word-wraps at the smaller of
-[`text_width`](./persistence.md#config--in-progress) and the terminal width
+[`text_width`](./persistence.md#config--implemented) and the terminal width
 (`wrap_width` in `src/terminal/posting.rs`), and rewraps when the terminal
 is resized.
 
@@ -67,8 +67,8 @@ The message is shown on a cleared alternate screen, followed by
 `Press any key to continue.` Any key returns the user to the
 end-of-article prompt.
 
-A `201` reply to `MODE READER` also counts as the server not allowing
-posting, and a `200` reply allows it.
+Whether the server allows posting comes from the greeting and
+`MODE READER` (see [nntp.md](./nntp.md#posting--implemented)).
 
 ## Warning Screen — Implemented
 
@@ -96,16 +96,13 @@ threads):
 The author requested replies by email (Followup-To: poster).
 ```
 
-The text should cleanly word-wrap at the smaller of `text_width` and the
-terminal width, like every [posting screen](#posting--implemented).
-
 The cursor should appear after the `[ny]` text with a space in between.
 
 It is not necessary to hit return after entering `n` or `y`.
 
 If the user answers anything other than `y` (case-sensitive), they
 immediately arrive at the end-of-article prompt, even if they pressed
-`F` or `f` from the `MORE` prompt.
+`F` or `f` from the `--MORE--` prompt.
 
 If the user enters `y` (case-sensitive), they begin the posting process.
 
@@ -135,9 +132,6 @@ directory) with a random name ending in `.txt`, and with permissions
 readable and writable only by the user (mode `0600`). It is deleted when
 the followup is sent or aborted, when the editor cannot be launched, and
 when the program exits, including through Ctrl-C.
-
-> Although we are not persisting article bodies, this is a valid
-> exception to that rule.
 
 ```
 Newsgroups: example.group.name
@@ -302,8 +296,8 @@ Proper NNTP headers must be produced:
 
 ```
 From: "Example Name" <user@example.com>
-Subject: Re: Previous Subject
 Newsgroups: example.group.name
+Subject: Re: Previous Subject
 References: <first@example> ... <parent@example>
 Message-ID: <random@example.com>
 Date: Sun, 22 Nov 2026 14:11:11 -0800
@@ -376,15 +370,13 @@ most recent IDs as fit. If the followed-up-on article has no
 
 ### Content type and encoding
 
-Let's go with these hardcoded for now:
+These are fixed:
 
 ```
 MIME-Version: 1.0
 Content-Type: text/plain; charset=utf-8
 Content-Transfer-Encoding: 8bit
 ```
-
-Later we might make that more dynamic or configurable.
 
 ## Header sanity/error check — Implemented
 
@@ -438,8 +430,8 @@ On success (`240`), the user returns to the end-of-article prompt.
 On failure (`440`, `441`, or a transport error), print the error and show
 the `Send, Edit, or Abort` menu. The error may include the server's
 response text, with control characters replaced and limited to one line.
-Resending uses the same `Message-ID`. POST is never retried
-automatically.
+Resending uses the same `Message-ID`; `POST` itself is
+[never retried automatically](./nntp.md#failure-policy--in-progress).
 
 ## Finalization Menu — Implemented
 
@@ -469,7 +461,7 @@ user to the end-of-article prompt of the article they are following-up
 to.
 
 Returning to the end-of-article prompt moves the article view to its
-last page, even if `F` or `f` was pressed from the `MORE` prompt. The article
+last page, even if `F` or `f` was pressed from the `--MORE--` prompt. The article
 does not need to be redrawn; only the prompt is shown.
 
 ### If Some Headers Incorrect or Missing
@@ -498,3 +490,10 @@ Ctrl-C exits the program from any screen, including the posting
 screens. It behaves like quitting with `Esc` from the reader: newsrc is
 saved, the terminal is restored, and the temporary composition file is
 deleted. While the editor is running, Ctrl-C belongs to the editor.
+
+## Rationale — not binding
+
+* The temporary composition file is the one exception to never persisting
+  article bodies: the user's editor needs a file to edit.
+* The content type and encoding are fixed for now. They could become
+  configurable later.

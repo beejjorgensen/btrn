@@ -1,8 +1,8 @@
 # btrn agent instructions
 
 This is a from-scratch Rust USENET newsreader. The product specification index is
-in [docs/architecture.md](docs/architecture.md), with subsystem details in
-the linked documents in [docs/](docs/).
+[docs/README.md](docs/README.md); [docs/architecture.md](docs/architecture.md)
+summarizes the module boundaries.
 
 ## Always apply
 
@@ -44,7 +44,7 @@ Skills live in `.github/skills/` (also reachable as `.claude/skills/`).
 
 ## Approximate testing balance
 
-- Aim for roughly 60% protocol/model/decoder tests, 25% terminal state and snapshot tests, and 15% critical pseudo-terminal end-to-end journeys. Treat these proportions as a planning guide, not a required test-count target.
+- Aim for roughly 60% protocol/model/decoder tests, 25% terminal state and rendering tests, and 15% critical pseudo-terminal end-to-end journeys. Treat these proportions as a planning guide, not a required test-count target.
 
 Use the fake-server protocol fixtures for broad coverage. Reserve real
 pseudo-terminal automation for the critical journeys listed in

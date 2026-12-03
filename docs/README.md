@@ -1,7 +1,7 @@
 # btrn documentation
 
-- [Architecture](architecture.md) is the index and summary of cross-cutting
-  module boundaries.
+- [Architecture](architecture.md) summarizes the modules and cross-cutting
+  decisions.
 - [Core model](model.md) defines groups, articles, threads, state, and ownership.
 - [NNTP protocol](nntp.md) defines server-facing behavior and wire handling.
 - [Decoder](decoding.md) defines MIME and charset decoding.

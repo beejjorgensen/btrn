@@ -29,9 +29,8 @@ rendering code.
   that new commands can coexist with generated selection letters.
 * Command help, key labels, and key dispatch should be derived from the
   same binding definitions where practical.
-* Invalid or unavailable commands should return a normal UI result or
-  status message; they must not silently do nothing or terminate the
-  app.
+* A key with no binding on a screen is ignored. A command that is bound
+  but unavailable shows a message rather than terminating the app.
 * Avoid a general plug-in framework or large command registry. Add
   focused command handlers or a small binding table as the actual
   feature set grows.
@@ -51,8 +50,9 @@ The headless group-selector model is derived from `LIST ACTIVE` results and
 `NewsrcState`. It lists groups by name, and `GroupSelector::sort` puts them
 in the newsgroup selector's display order. It distinguishes subscribed,
 unsubscribed, and untracked groups, and keeps temporary read-selection marks
-separate from persisted subscription state. Cursor movement clamps at either
-end, and marked group names are returned in display order. It does not perform
+separate from persisted subscription state. Marked group names are returned
+in display order. The screen's cursor is a separate `SelectorCursor`, which
+wraps at either end. It does not perform
 network requests or terminal rendering.
 
 Command-line entry points:

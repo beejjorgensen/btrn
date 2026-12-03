@@ -47,7 +47,7 @@ connecting line also room for `Done.`. Control characters become U+FFFD. The lin
 output is a terminal, and never in non-interactive modes. They never contain
 credentials or the password command.
 
-## Newsgroup and Thread Selector Common — In progress
+## Newsgroup and Thread Selector Common — Implemented
 
 Selectors can have multiple pages. The footer indicates the current page:
 
@@ -68,6 +68,9 @@ remain row letters. A page holds at most the 55 remaining letters and digits
 Each selector skips the other's command letters too, so both letter their
 rows the same way: `a`, `b`, `d`, ..., `i`, `j`, `k`, ..., `9`, `A`, `B`, `C`,
 ..., `I`, `K`, `L`, `M`, `Q`, `S`, and so on.
+
+On both selectors, the `<` and `>` keys mean the literal characters, not the
+arrow keys.
 
 ### Selector Cursor — Implemented
 
@@ -109,7 +112,7 @@ g    21 rec.arts.sf.written
 h    68 rec.arts.drwho
 i    16 alt.os.linux
 
--- Select a newsgroup (natural order) -- All --
+-- Select a newsgroup (natural order) -- All --  < > / Space: page  q: quit
 ```
 
 The word `Newsgroups` at the top should be in inverse text. It is followed
@@ -137,17 +140,14 @@ mark is cleared as soon as the group is entered, so after a reading run that
 ended early (`q`), only the groups not yet entered are still marked. A marked
 group that drops out of the list (no unread articles) loses its mark.
 
-Letters a-z, digits 0-9, and letters A-Z can be used to represent newsgroups,
-in that order. Except that any letters or digits that are otherwise used to
-control the newsgroup selector UI will not be included.
+Rows are lettered as described in
+[the common rules](#newsgroup-and-thread-selector-common--implemented).
 
 Newsgroups that have no unread threads should not appear in the newsgroup
-selector. (Future improvement to keep in mind: a key to toggle
-"all"/"unread-only")
+selector.
 
 Only subscribed newsgroups (those in the `newsrc` file with a `:` after the
-name) should be listed in the newsgroup selector.  (Future improvement to keep
-in mind: a key to toggle "all"/"subscribed-only".)
+name) should be listed in the newsgroup selector.
 
 The count beside each group is the unread article-number count estimated from
 the server's active range and the group's newsrc read ranges.
@@ -164,7 +164,7 @@ Keys:
 * `.`: toggle the mark of the newsgroup under the cursor, as its letter does
 * Down or `]`, Up or `[`: move the cursor to the next or previous row,
   wrapping
-* `q`: quit
+* `q` or `Esc`: quit
 * `>`: advance to the next page; do nothing on the last page
 * `<`: go to the previous page
 * Space:
@@ -187,8 +187,6 @@ they never act as the plain character (`is_modified_character` in
 `src/terminal/mod.rs`). The bound ones are Ctrl-C everywhere, Ctrl-N and
 Ctrl-P here, and Ctrl-R in the article view.
 
-The `<` and `>` keys mean the literal characters, not the arrow keys.
-
 ## Newsgroup Selector Order — Implemented
 
 The newsgroup selector shows its groups in one of three orders, each of which
@@ -209,7 +207,7 @@ prefix, as in `reverse count order`. The `-- Select a newsgroup (...) --`
 prompt always names the current order.
 
 The starting order comes from the
-[`newsgroup_sort_order` and `newsgroup_sort_direction`](./persistence.md#config--in-progress)
+[`newsgroup_sort_order` and `newsgroup_sort_direction`](./persistence.md#config--implemented)
 config keys. The order lasts for the whole session, across returns from
 reading. Marks stay with their groups when the order changes. The cursor
 returns to the first row of the first page. Space and Return read groups in
@@ -275,7 +273,7 @@ Cmd: l rust
 alt.comp.lang.rust
 alt.computer.security.web-of-trust
 
-[[Type space to return]]
+[[[Type space to return]]]
 ```
 
 The first page is drawn in place: the `Cmd:` line stays on the prompt's row,
@@ -284,21 +282,23 @@ the results. If the page runs past the bottom of the screen, the terminal
 scrolls. Later pages clear the screen and show only results and their
 prompt.
 
-When more results remain, the page ends with `[[Type space to continue]]`
+When more results remain, the page ends with `[Type space to continue]`
 directly after the last row, with no blank line. The last page ends with a
-blank line and `[[Type space to return]]`. With no matches, the title is
+blank line and `[Type space to return]`. With no matches, the title is
 followed by that blank line and prompt. Page sizes come from the terminal
 height (`result_pages`): the first page reserves rows for the `Cmd:` line,
 blank line, and title, every page reserves a row for its prompt, and the last
 page one more for the blank line. The last page is never empty when there are
 results. A resize repaginates and keeps the first row shown.
 
-Keys at `[[Type space to continue]]`:
+Both prompts are shown in inverse video, brackets included.
+
+Keys at `[Type space to continue]`:
 
 * Space: show the next page
-* `q` or `Esc`: skip the remaining results and show `[[Type space to return]]`
+* `q` or `Esc`: skip the remaining results and show `[Type space to return]`
 
-Keys at `[[Type space to return]]`:
+Keys at `[Type space to return]`:
 
 * Space: return to the newsgroup selector, fully redrawn
 
@@ -335,37 +335,37 @@ letter, an unread/article count, a subject, and its article rows:
 ```
 comp.lang.c          38 articles
 
-a fir                   9  >[p.i.c] ships flyin and faitin
-  Chris M. Thomasson
-  Chris M. Thomasson
-  Chris M. Thomasson
-  Chris M. Thomasson
-  fir
-  fir
-  fir
-  fir
-b Keith Thompson        3  >[meta] O tempora, o mores!
-  Ross Finlayson
-  David Brown
-d Tristan Wibberley    26  >Inversion-of-control and dependency-injection in C
-  Michael S
-  Ross Finlayson
-  Tristan Wibberley
-  bartc
-  Ross Finlayson
-  Tristan Wibberley
-  bartc
-  Michael S
-  Ross Finlayson
-  bartc
-  fir
-  Ross Finlayson
-  fir
-  fir
-  fir
-  ... etc. [21 lines total]
+a  fir                  9  >[p.i.c] ships flyin and faitin
+   Chris M. Thomasson
+   Chris M. Thomasson
+   Chris M. Thomasson
+   Chris M. Thomasson
+   fir
+   fir
+   fir
+   fir
+b  Keith Thompson       3  >[meta] O tempora, o mores!
+   Ross Finlayson
+   David Brown
+d  Tristan Wibberley   26  >Inversion-of-control and dependency-injection in C
+   Michael S
+   Ross Finlayson
+   Tristan Wibberley
+   bartc
+   Ross Finlayson
+   Tristan Wibberley
+   bartc
+   Michael S
+   Ross Finlayson
+   bartc
+   fir
+   Ross Finlayson
+   fir
+   fir
+   fir
+   ... etc. [21 lines total]
 
-[[-- Select Threads (date order) -- All --]]
+[[-- Select Threads (date order) -- All --  < > / Space: page  q: quit]]
 ```
 
 The count after the newsgroup name is the number of unread articles in the
@@ -396,20 +396,18 @@ article in a thread has the letter. Typing that letter marks the thread to be
 read; a `+` is added immediately after the letter without shifting the row.
 The user may mark multiple threads before starting to read.
 
-Letters a-z and digits 0-9 can be used to represent threads. Except that any
-letters or digits that are otherwise used to control the thread selector UI
-will not be included.
+Rows are lettered as described in
+[the common rules](#newsgroup-and-thread-selector-common--implemented).
 
 Articles that have been read should not appear in the thread selector. Once an
 article has been read, the next time the thread selector is viewed, that article
-will not be present. (Future improvement to keep in mind: a key to toggle
-"all"/"unread".)
+will not be present.
 
 Only threads whose complete display fits on the page are normally included.
 When a thread would overflow the remaining space, it starts on the next page.
 If a single thread is too long to fit on an otherwise empty page, it may be
 shown on the current page when at least two lines remain, truncated with
-`  ... etc. [X lines total]`, where `X` is the number of unread article lines
+`   ... etc. [X lines total]`, where `X` is the number of unread article lines
 omitted.
 
 Keys:
@@ -440,8 +438,6 @@ Keys:
   redraw the selector without them, on the same page or the last remaining
   one (`No threads` when none remain). With no threads marked, do nothing.
 
-The `<` and `>` keys mean the literal characters, not the arrow keys.
-
 Space or Return on the newsgroup selector starts a reading run over the
 groups chosen there (the marked groups, or every group shown when none are
 marked), in display order. That list is fixed for the whole run: `N` and `P`
@@ -453,8 +449,9 @@ during the run stays in it, and `P` can still reach it. Opened with `--interacti
 after saving newsrc.
 
 The newsgroup name at the top and the entire `Select Threads` prompt line are
-rendered in inverse colors. Article rows without a letter are indented one
-space farther than the lettered thread row.
+rendered in inverse colors. Article rows without a letter start in the
+author column of the lettered thread row
+(`thread_heading` in `src/terminal/thread_selector.rs`).
 
 ## Newsgroup selector/Thread selector interstitial — Implemented
 
@@ -542,7 +539,7 @@ the next row prefixed with `+   ` in the leftmost column. Wrapped rows push the
 following headers and body down, and a continuation below the window rows uses
 the full width. If the headers take fewer than 6 rows, blank rows pad the
 window area before the body. Terminals narrower than 46 columns omit the
-window and use the layout below.
+window, and the top line and headers use the full terminal width.
 The Subject header always wraps rather than being truncated, in both header
 modes and with or without the window, at the width available on each row. It
 wraps at word boundaries, as the body does below, with continuation rows
@@ -553,7 +550,7 @@ above, and those break at the column.
 
 In the body, tabs expand to 8-column stops counted from the start of the
 line, and control characters are shown as U+FFFD. Long lines wrap at the
-smaller of [`text_width`](./persistence.md#config--in-progress) (default 72)
+smaller of [`text_width`](./persistence.md#config--implemented) (default 80)
 and the terminal width, counted in characters, not bytes:
 
 * A line breaks at the last run of spaces that starts within the wrap
@@ -646,7 +643,8 @@ Keys:
   further articles read, then leave the group as `N` on the thread selector
   does: read the next group in the reading run, or, after the last one, show
   the newsgroup selector, which no longer lists the group. Opened with
-  `--interactive --group`, the program exits after saving newsrc. On the
+  `--interactive --group`, the program exits, as from any way out of the
+  group (see [Thread Selector](#thread-selector--implemented)). On the
   thread and newsgroup selectors `u` is a row letter, not this command.
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))
 * `f`: post a followup without quoting this article, or start a new thread in
@@ -667,8 +665,7 @@ Mark everything in example.news as read? [yn]
   from `GROUP` read (see
   [catching up](./persistence.md#catching-up--implemented)), then leave the
   group as `N` on the thread selector does: read the next group in the
-  reading run, or, after the last one, show the newsgroup selector again. Opened with
-  `--interactive --group`, the program exits after saving newsrc.
+  reading run, or, after the last one, show the newsgroup selector again.
 * `n` or `Esc`: mark nothing. From the thread selector, redraw it as it was,
   on the same page with the same marks. From either article prompt, show the
   article's end-of-article prompt.
@@ -725,3 +722,9 @@ replies to the same missing article share its placeholder:
 A placeholder has no subject number and is never highlighted. When the
 missing article is loaded, its placeholder is replaced by the article; if it
 remains unavailable, the placeholder stays.
+
+## Possible improvements — not binding
+
+* A newsgroup selector key to toggle between unread-only and all groups,
+  and between subscribed-only and all groups.
+* A thread selector key to toggle between unread-only and all articles.
