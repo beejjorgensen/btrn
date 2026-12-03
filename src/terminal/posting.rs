@@ -382,24 +382,37 @@ fn render_screen(output: &mut impl Write, lines: &[String], trailing: &str) -> i
     output.flush()
 }
 
+/// The column posting screens wrap at: the configured `text_width`, or the
+/// terminal width when that is narrower, and at least 1.
+pub(crate) fn wrap_width(terminal_width: u16, text_width: usize) -> usize {
+    usize::from(terminal_width).min(text_width).max(1)
+}
+
 /// Renders a screen with the cursor a space after its last line and waits
-/// for a key press, re-rendering on resize.
+/// for a key press, re-rendering on resize. `lines` gets the
+/// [wrap width](wrap_width) for `text_width`.
 fn prompt(
     terminal: &mut TerminalSession,
+    text_width: usize,
     lines: impl Fn(usize) -> Vec<String>,
 ) -> io::Result<KeyEvent> {
-    prompt_after(terminal, " ", lines)
+    prompt_after(terminal, " ", text_width, lines)
 }
 
 /// Like [`prompt`], with `trailing` after the last line.
 fn prompt_after(
     terminal: &mut TerminalSession,
     trailing: &str,
+    text_width: usize,
     lines: impl Fn(usize) -> Vec<String>,
 ) -> io::Result<KeyEvent> {
     loop {
         let (width, _) = terminal::size()?;
-        render_screen(&mut terminal.output, &lines(usize::from(width)), trailing)?;
+        render_screen(
+            &mut terminal.output,
+            &lines(wrap_width(width, text_width)),
+            trailing,
+        )?;
         loop {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => return Ok(key),
@@ -411,8 +424,12 @@ fn prompt_after(
 }
 
 /// Shows messages until a key is pressed.
-fn show_messages(terminal: &mut TerminalSession, messages: &[String]) -> io::Result<PostingExit> {
-    let key = prompt(terminal, |width| message_lines(messages, width))?;
+fn show_messages(
+    terminal: &mut TerminalSession,
+    text_width: usize,
+    messages: &[String],
+) -> io::Result<PostingExit> {
+    let key = prompt(terminal, text_width, |width| message_lines(messages, width))?;
     Ok(if is_interrupt(&key) {
         PostingExit::QuitApplication
     } else {
@@ -432,7 +449,9 @@ pub(crate) fn run_unquoted_post(
 ) -> io::Result<PostingExit> {
     let mut screen = TopicPrompt::Question;
     loop {
-        let key = prompt_after(terminal, "", |width| screen.lines(width))?;
+        let key = prompt_after(terminal, "", settings.text_width, |width| {
+            screen.lines(width)
+        })?;
         match screen.handle_key(&key) {
             TopicStep::Prompt(next) => screen = next,
             TopicStep::Post(kind) => {
@@ -464,6 +483,7 @@ pub(crate) fn run_post(
             Err(error) => {
                 return show_messages(
                     terminal,
+                    settings.text_width,
                     &[format!(
                         "ERROR: could not check whether posting is allowed: {error}."
                     )],
@@ -479,14 +499,14 @@ pub(crate) fn run_post(
         group,
         group_status.as_ref(),
     ) {
-        return show_messages(terminal, &[refusal]);
+        return show_messages(terminal, settings.text_width, &[refusal]);
     }
 
     let draft = match kind {
         PostKind::Followup(quote) => compose_followup(article, &settings.identity, *quote),
         PostKind::NewThread(subject) => compose_new_thread(group, subject, &settings.identity),
     };
-    let key = prompt(terminal, |width| {
+    let key = prompt(terminal, settings.text_width, |width| {
         warning_lines(kind.quotes(), draft.followup_to_poster, width)
     })?;
     if is_interrupt(&key) {
@@ -501,6 +521,7 @@ pub(crate) fn run_post(
         Err(error) => {
             return show_messages(
                 terminal,
+                settings.text_width,
                 &[format!(
                     "ERROR: could not create the article file: {error}."
                 )],
@@ -514,7 +535,9 @@ pub(crate) fn run_post(
         let editor = run_editor(&settings.editor, file.path());
         terminal.resume()?;
         let (mut messages, mut menu, composition) = match after_edit(editor, &before, file.read()) {
-            AfterEdit::LaunchFailed(message) => return show_messages(terminal, &[message]),
+            AfterEdit::LaunchFailed(message) => {
+                return show_messages(terminal, settings.text_width, &[message])
+            }
             AfterEdit::Menu {
                 messages,
                 menu,
@@ -522,7 +545,9 @@ pub(crate) fn run_post(
             } => (messages, menu, composition),
         };
         loop {
-            let key = prompt(terminal, |width| menu_lines(&messages, menu, width))?;
+            let key = prompt(terminal, settings.text_width, |width| {
+                menu_lines(&messages, menu, width)
+            })?;
             if is_interrupt(&key) {
                 return Ok(PostingExit::QuitApplication);
             }
@@ -661,6 +686,26 @@ mod tests {
             "spacing between sentences is preserved"
         );
         assert!(warning_lines(true, true, 200).contains(&POSTER_PARAGRAPH.to_owned()));
+    }
+
+    #[test]
+    fn posting_screens_wrap_at_text_width_or_a_narrower_terminal() {
+        assert_eq!(wrap_width(200, 72), 72);
+        assert_eq!(wrap_width(40, 72), 40);
+        assert_eq!(wrap_width(80, 80), 80);
+        assert_eq!(wrap_width(0, 72), 1);
+        assert_eq!(wrap_width(80, 0), 1);
+
+        let lines = warning_lines(true, true, wrap_width(200, 72));
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 72),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().any(|line| line.chars().count() > 60));
+        assert_eq!(
+            lines.last().unwrap(),
+            "Are you absolutely sure that you want to do this? [ny]"
+        );
     }
 
     #[test]

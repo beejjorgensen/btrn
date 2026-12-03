@@ -12,6 +12,12 @@ post a followup without quoting or start a new thread (see
 
 Posting never changes read state or newsrc.
 
+Every posting screen's text (the questions, warnings, error messages, and
+the messages above the finalization menu) word-wraps at the smaller of
+[`text_width`](./persistence.md#config--in-progress) and the terminal width
+(`wrap_width` in `src/terminal/posting.rs`), and rewraps when the terminal
+is resized.
+
 Configuration keys are described in [persistence.md](./persistence.md),
 and the environment variables that override them in
 [environment.md](./environment.md).
@@ -90,7 +96,8 @@ threads):
 The author requested replies by email (Followup-To: poster).
 ```
 
-The text should cleanly word-wrap at the terminal width.
+The text should cleanly word-wrap at the smaller of `text_width` and the
+terminal width, like every [posting screen](#posting--implemented).
 
 The cursor should appear after the `[ny]` text with a space in between.
 

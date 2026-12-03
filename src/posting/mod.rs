@@ -31,6 +31,9 @@ pub struct PostingSettings {
     pub identity: PostingIdentity,
     /// Editor program followed by its arguments.
     pub editor: Vec<String>,
+    /// The configured `text_width`: posting screens wrap at it, or at the
+    /// terminal width when that is narrower.
+    pub text_width: usize,
 }
 
 /// A value that is unset when missing, empty, or only whitespace.

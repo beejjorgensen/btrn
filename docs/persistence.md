@@ -68,8 +68,9 @@ one. How servers are configured is specified in
 * `newsgroup_sort_direction`: `"forward"` or `"reverse"`, applied to
   `newsgroup_sort_order`. Default: `"forward"`.
 * `text_width`: a positive integer, the column at which the article view
-  [wraps body lines](./screens.md#article-view--implemented) when the
-  terminal is wider. Default: `80`.
+  [wraps body lines](./screens.md#article-view--implemented) and the
+  [posting screens](./posting.md#posting--implemented) wrap their text when
+  the terminal is wider. Default: `80`.
 
 How missing `display_name` or `display_email` values affect the `From:`
 line is specified in [posting.md](./posting.md).

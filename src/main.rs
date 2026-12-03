@@ -151,6 +151,7 @@ fn posting_settings(config: &config::Config) -> PostingSettings {
             signature: config.signature.clone(),
         },
         editor: config.editor.clone(),
+        text_width: config.text_width,
     }
 }
 
