@@ -203,16 +203,34 @@ Organization:
 ### Signature
 
 When the server has a [signature](./persistence.md) (`signature` or
-`signature_file`), the composition file ends with a line holding `-- `
+`signature_file`), the composition file ends with a signature block.
+
+The signature block is a blank line followed by a line holding `-- `
 (two hyphens and a trailing space) and then the signature as configured.
-The delimiter follows the last template line, after any quoted text, or
-after the blank line ending the headers when the body is empty:
+
+If there is no quoted message body (because we're replying non-quoted or
+we're starting an new topic), there are two blank lines between the
+keyword headers and the `-- ` delimiter.
+
+Example with quoted reply:
 
 ```
 Keywords:
 
 In article <[article id here]>, Poster <poster@example.com> wrote:
 >Lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem
+
+-- 
+Example Name
+https://example.com/
+```
+
+Example without quoted reply:
+
+```
+Keywords:
+
+
 -- 
 Example Name
 https://example.com/
