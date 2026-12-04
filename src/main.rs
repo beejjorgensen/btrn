@@ -25,6 +25,7 @@ use std::fmt::Display;
 use std::fs;
 use std::io;
 use terminal::group_selector::GroupSelectorExit;
+use terminal::reader::ReaderExit;
 use terminal::session::TerminalSession;
 use terminal::startup_status;
 
@@ -532,6 +533,9 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
         let Some(mut run) = ReadingRun::new(selected_groups) else {
             continue;
         };
+        // The current group's articles that arrived while it was read, to
+        // load in place of the whole group.
+        let mut reload: Option<GroupSelection> = None;
         loop {
             let name = run.current().to_owned();
             let name = name.as_str();
@@ -545,7 +549,8 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
                     format_args!("could not render loading screen: {error}"),
                 );
             }
-            let group = match session.select_group(name) {
+            let reloading = reload.is_some();
+            let group = match reload.take().map_or_else(|| session.select_group(name), Ok) {
                 Ok(group) => group,
                 Err(error) => fail_in_terminal(
                     terminal_session,
@@ -578,22 +583,41 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
                 ),
             };
             deferred.extend(cli::ignored_rows_report(name, &loaded));
-            let reader = terminal::reader::ReaderState::new(
+            let mut reader = terminal::reader::ReaderState::new(
                 loaded.threads,
                 group.last_article,
                 config.text_width,
             );
-            let reader_result = terminal::reader::run_interactive_in_session(
-                session,
-                state,
-                reader,
-                &mut terminal_session,
-                posting_settings,
-            );
-            let reader_exit = match save_after_reader(state, config, reader_result) {
-                Ok(reader_exit) => reader_exit,
-                Err(message) => fail_in_terminal(terminal_session, &deferred, message),
+            let reader_exit = if reloading && reader.threads.rows.is_empty() {
+                // The new articles were all cancelled or expired, or were
+                // already read: leave without checking again.
+                ReaderExit::NextGroup
+            } else {
+                if reloading {
+                    reader.set_status(terminal::reader::NEW_ARTICLES_ARRIVED);
+                }
+                let reader_result = terminal::reader::run_interactive_in_session(
+                    session,
+                    state,
+                    reader,
+                    &mut terminal_session,
+                    posting_settings,
+                );
+                match save_after_reader(state, config, reader_result) {
+                    Ok(reader_exit) => reader_exit,
+                    Err(message) => fail_in_terminal(terminal_session, &deferred, message),
+                }
             };
+            if reader_exit == ReaderExit::GroupRead {
+                match check_for_new_articles(session, name, group.last_article) {
+                    Ok(Some(new)) => {
+                        reload = Some(new);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(message) => fail_in_terminal(terminal_session, &deferred, message),
+                }
+            }
             match terminal::reader::after_group(reader_exit, &mut run) {
                 terminal::reader::AfterGroup::QuitApplication => break 'run,
                 terminal::reader::AfterGroup::ReadGroup => {}
@@ -604,6 +628,20 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
     drop(terminal_session);
     print_diagnostics(&deferred);
     active.session.quit();
+}
+
+/// Selects `name` again after its last article seen, `last_seen`, has been
+/// read, and returns the part of the group holding articles that arrived
+/// since (see [`group_loader::new_articles_since`]), if any.
+fn check_for_new_articles(
+    session: &mut NntpSession,
+    name: &str,
+    last_seen: u64,
+) -> Result<Option<GroupSelection>, String> {
+    let group = session
+        .select_group(name)
+        .map_err(|error| format!("GROUP {name} failed: {error}"))?;
+    Ok(group_loader::new_articles_since(&group, last_seen))
 }
 
 /// Session state starting from the saved newsrc, reporting any lines that
@@ -871,6 +909,28 @@ mod tests {
         assert_eq!(names(&subscribed), ["a.one", "b.two"]);
         assert!(deferred.is_empty());
         drop(session);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_finished_group_is_checked_for_articles_after_the_last_seen() {
+        let (address, server) = scripted_server(&[
+            ("GROUP comp.test", "211 4 1 4 comp.test\r\n"),
+            ("GROUP comp.test", "211 6 1 6 comp.test\r\n"),
+            ("GROUP comp.test", "411 no such group\r\n"),
+        ]);
+        let mut session = connect(address).unwrap();
+
+        assert_eq!(
+            check_for_new_articles(&mut session, "comp.test", 4),
+            Ok(None)
+        );
+        let new = check_for_new_articles(&mut session, "comp.test", 4)
+            .unwrap()
+            .unwrap();
+        assert_eq!((new.first_article, new.last_article), (5, 6));
+        let error = check_for_new_articles(&mut session, "comp.test", 6).unwrap_err();
+        assert!(error.starts_with("GROUP comp.test failed:"), "{error}");
         server.join().unwrap();
     }
 

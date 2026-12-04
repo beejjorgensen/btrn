@@ -44,6 +44,17 @@ impl std::fmt::Display for GroupOverviewError {
 
 impl std::error::Error for GroupOverviewError {}
 
+/// The part of a freshly selected group holding articles numbered after
+/// `last_seen`, the last article of an earlier selection, or `None` when the
+/// server has none. Loading it with [`load_group_threads_with_progress`]
+/// fetches only those articles and adds them to the ones already loaded.
+pub fn new_articles_since(selection: &GroupSelection, last_seen: u64) -> Option<GroupSelection> {
+    (selection.last_article > last_seen).then(|| GroupSelection {
+        first_article: selection.first_article.max(last_seen + 1),
+        ..selection.clone()
+    })
+}
+
 pub fn load_group_threads(
     session: &mut NntpSession,
     state: &mut SessionState,
@@ -513,6 +524,94 @@ mod tests {
         // The second chunk was never requested.
         assert_eq!(reports, [(0, 2), (1, 2)]);
         assert!(state.groups.is_empty());
+    }
+
+    fn selection(first_article: u64, last_article: u64) -> GroupSelection {
+        GroupSelection {
+            name: "comp.test".to_owned(),
+            count: last_article.saturating_sub(first_article) + 1,
+            first_article,
+            last_article,
+            count_consistent: true,
+        }
+    }
+
+    #[test]
+    fn new_articles_are_those_after_the_last_one_seen() {
+        let range = |first, last, seen| {
+            new_articles_since(&selection(first, last), seen)
+                .map(|new| (new.first_article, new.last_article))
+        };
+        assert_eq!(range(1, 4, 4), None);
+        // Expiry can lower the last article; that is not new articles.
+        assert_eq!(range(1, 3, 4), None);
+        assert_eq!(range(1, 6, 4), Some((5, 6)));
+        // Articles 5-7 already expired.
+        assert_eq!(range(8, 9, 4), Some((8, 9)));
+        assert_eq!(range(1, 1, 0), Some((1, 1)));
+        // The rest of the selection is the server's.
+        assert_eq!(
+            new_articles_since(&selection(1, 6), 4).unwrap(),
+            GroupSelection {
+                first_article: 5,
+                ..selection(1, 6)
+            }
+        );
+    }
+
+    #[test]
+    fn loading_new_articles_fetches_only_them_and_threads_them_with_the_old() {
+        let (address, server) = four_article_group_server(|stream, reader| {
+            serve_overview_format(stream, reader);
+            read_command(reader, "OVER 1-2");
+            stream
+                .write_all(
+                    b"224 overview follows\r\n\
+                      1\tfirst\tA <a@b>\tWed, 02 Jan 2019 10:00:00 +0000\t<one@b>\t\t12\t2\r\n\
+                      2\tsecond\tA <a@b>\tWed, 02 Jan 2019 11:00:00 +0000\t<two@b>\t\t12\t2\r\n\
+                      .\r\n",
+                )
+                .unwrap();
+            read_command(reader, "GROUP comp.test");
+            stream.write_all(b"211 4 1 4 comp.test\r\n").unwrap();
+            read_command(reader, "OVER 3-4");
+            stream
+                .write_all(
+                    b"224 overview follows\r\n\
+                      3\tRe: first\tB <c@d>\tWed, 02 Jan 2019 12:00:00 +0000\t<three@b>\t<one@b>\t12\t2\r\n\
+                      4\tfourth\tB <c@d>\tWed, 02 Jan 2019 13:00:00 +0000\t<four@b>\t\t12\t2\r\n\
+                      .\r\n",
+                )
+                .unwrap();
+        });
+        let (mut nntp, _) = connect_to_four_article_group(address);
+        let mut state = SessionState::default();
+        load_group_threads(&mut nntp, &mut state, &selection(1, 2), TWO_PER_CHUNK).unwrap();
+        state.mark_article_read("comp.test", 1).unwrap();
+        state.mark_article_read("comp.test", 2).unwrap();
+
+        let fresh = nntp.select_group("comp.test").unwrap();
+        let new = new_articles_since(&fresh, 2).unwrap();
+        let loaded = load_group_threads(&mut nntp, &mut state, &new, TWO_PER_CHUNK).unwrap();
+        server.join().unwrap();
+
+        let rows: Vec<(u64, Vec<u64>, usize)> = loaded
+            .threads
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.root_article_number,
+                    row.article_numbers.clone(),
+                    row.unread_count,
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        // The new reply hangs under its already-read parent.
+        assert!(rows.contains(&(1, vec![1, 3], 1)), "{rows:?}");
+        assert!(rows.contains(&(2, vec![2], 0)), "{rows:?}");
+        assert!(rows.contains(&(4, vec![4], 1)), "{rows:?}");
     }
 
     #[test]

@@ -201,10 +201,14 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
 pub(crate) enum ReaderExit {
     /// `q`: end the reading run.
     GroupSelector,
-    /// `N`, `y` at the catch-up question, `u` in the article view, or the
-    /// group's last unread articles read, junked, caught up, or skipped
-    /// (see `ReaderState::exit_if_group_read`).
+    /// `N`, or `u` in the article view: leave the group without checking
+    /// the server for new articles.
     NextGroup,
+    /// The group has no unread articles left: its last unread articles were
+    /// read, junked, or skipped (see `ReaderState::exit_if_group_read`), or
+    /// `y` answered the catch-up question. The caller checks the server for
+    /// new articles before leaving, as `NextGroup` does.
+    GroupRead,
     /// `P`.
     PreviousGroup,
     QuitApplication,
@@ -226,7 +230,7 @@ pub(crate) fn after_group(exit: ReaderExit, run: &mut ReadingRun) -> AfterGroup 
     let motion = match exit {
         ReaderExit::QuitApplication => return AfterGroup::QuitApplication,
         ReaderExit::GroupSelector => return AfterGroup::GroupSelector,
-        ReaderExit::NextGroup => RunMove::Next,
+        ReaderExit::NextGroup | ReaderExit::GroupRead => RunMove::Next,
         ReaderExit::PreviousGroup => RunMove::Previous,
     };
     if run.step(motion) {
@@ -254,6 +258,10 @@ pub(crate) fn catch_up_question(group: &str) -> String {
 
 /// Shown on the next article prompt after the server reported that the
 /// article the reader was moving to no longer exists.
+/// The thread selector's status after a finished group is reloaded with
+/// articles that arrived while it was read.
+pub(crate) const NEW_ARTICLES_ARRIVED: &str = "New articles have arrived.";
+
 const SKIPPED_UNAVAILABLE_NOTICE: &str = "Skipped an article the server no longer has.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -795,7 +803,7 @@ impl ReaderState {
                 state
                     .catch_up(&self.threads.group_name, self.group_last_article)
                     .map_err(ReaderStateError::State)?;
-                Ok(CatchUpStep::Exit(ReaderExit::NextGroup))
+                Ok(CatchUpStep::Exit(ReaderExit::GroupRead))
             }
             ConfirmOperation::No => {
                 if self.screen() == ReaderScreen::Article {
@@ -951,7 +959,7 @@ impl ReaderState {
     /// selector do not consult it.
     pub(crate) fn exit_if_group_read(&self) -> Option<ReaderExit> {
         (self.screen() == ReaderScreen::Threads && self.threads.rows.is_empty())
-            .then_some(ReaderExit::NextGroup)
+            .then_some(ReaderExit::GroupRead)
     }
 
     pub fn close_article(&mut self, state: &SessionState) {
@@ -2603,7 +2611,7 @@ mod tests {
             reader.advance_article(&data).unwrap();
         }
         assert_eq!(reader.screen(), ReaderScreen::Threads);
-        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::GroupRead));
     }
 
     #[test]
@@ -2649,7 +2657,7 @@ mod tests {
             finish(&mut reader, &mut data).unwrap();
             assert_eq!(
                 reader.exit_if_group_read(),
-                Some(ReaderExit::NextGroup),
+                Some(ReaderExit::GroupRead),
                 "{key}"
             );
         }
@@ -2660,7 +2668,7 @@ mod tests {
         let mut data = session_with_threads(1);
         let mut reader = reading(&data, &[]);
         reader.drop_unavailable_article(&mut data, 1).unwrap();
-        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::GroupRead));
     }
 
     #[test]
@@ -2673,7 +2681,7 @@ mod tests {
 
         reader.marked_threads.insert(2);
         assert!(reader.junk_marked_threads(&mut data).unwrap());
-        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::GroupRead));
     }
 
     /// The reader on each screen `c` works from: the thread selector on its
@@ -2776,7 +2784,7 @@ mod tests {
                 crate::persistence::newsrc::NewsrcState::parse("comp.test: 1-3,11,40-60\n").state;
             assert_eq!(
                 reader.answer_catch_up(&mut data, ConfirmOperation::Yes),
-                Ok(CatchUpStep::Exit(ReaderExit::NextGroup)),
+                Ok(CatchUpStep::Exit(ReaderExit::GroupRead)),
                 "{origin}"
             );
             // reader_for gives the group a highest article number of 100.
@@ -2897,6 +2905,8 @@ mod tests {
         let cases = [
             (0, ReaderExit::NextGroup, ReadGroup, "b.test"),
             (2, ReaderExit::NextGroup, GroupSelector, "c.test"),
+            (0, ReaderExit::GroupRead, ReadGroup, "b.test"),
+            (2, ReaderExit::GroupRead, GroupSelector, "c.test"),
             (1, ReaderExit::PreviousGroup, ReadGroup, "a.test"),
             (0, ReaderExit::PreviousGroup, GroupSelector, "a.test"),
             (1, ReaderExit::GroupSelector, GroupSelector, "b.test"),

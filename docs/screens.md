@@ -512,6 +512,21 @@ thread selector, and a group entered with no unread threads shows `No
 threads`. `ReaderState::exit_if_group_read` in `src/terminal/reader.rs` makes
 this check.
 
+Before leaving a finished group, whether by the advances above or by `y` at
+the catch-up question (both give `ReaderExit::GroupRead`), the reading run
+sends `GROUP` again (`check_for_new_articles` in `src/main.rs`). If the
+group's last article number has grown, the reader stays in the group: only
+the articles after the last one seen are loaded
+(`group_loader::new_articles_since`), added to those already loaded, and
+the group's thread selector is shown again with `New articles have
+arrived.` on the [status line](#selector-status-line--implemented). Finishing
+the group again repeats the check. When the last article number has not
+grown, or the new articles give no unread threads (for example, they were
+cancelled), the reader leaves the group as described above. A `GROUP`
+failure here ends the program, as it does when entering a group. `q`, `N`,
+`P`, `u`, and Ctrl-C leave without checking; entering a group always loads
+it fresh. Opened with `--interactive --group`, there is no run and no check.
+
 The newsgroup name at the top and the entire `Select Threads` prompt line are
 rendered in inverse colors. Article rows without a letter start in the
 author column of the lettered thread row
@@ -732,9 +747,11 @@ Mark everything in example.news as read? [yn]
 
 * `y`: mark every article from 1 through the group's highest article number
   from `GROUP` read (see
-  [catching up](./persistence.md#catching-up--implemented)), then leave the
-  group as `N` on the thread selector does: read the next group in the
-  reading run, or, after the last one, show the newsgroup selector again.
+  [catching up](./persistence.md#catching-up--implemented)), then
+  [finish the group](#finishing-a-group--implemented): check the server for
+  new articles, which stay unread, and stay in the group if there are any;
+  otherwise read the next group in the reading run, or, after the last one,
+  show the newsgroup selector again.
 * `n` or `Esc`: mark nothing. From the thread selector, redraw it as it was,
   on the same page with the same marks. From either article prompt, show the
   article's end-of-article prompt.
@@ -793,6 +810,10 @@ missing article is loaded, its placeholder is replaced by the article; if it
 remains unavailable, the placeholder stays.
 
 ## Possible improvements — not binding
+
+* An article the user posts to the group being read counts as a new article
+  when the group is [finished](#finishing-a-group--implemented), so the
+  reader returns to the group to show it. Own posts could be marked read.
 
 * A newsgroup selector key to toggle between unread-only and all groups,
   and between subscribed-only and all groups.
