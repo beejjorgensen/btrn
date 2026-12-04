@@ -9,7 +9,7 @@ applyTo:
 # Posting implementation rules
 
 - Posting never changes read state or newsrc.
-- The temporary composition file is the only place an article body may touch disk: create it with a random name and mode `0600`, and delete it on send, abort, editor-launch failure, and program exit, including Ctrl-C.
+- The temporary composition file is the only place an article body may touch disk: create it new (never reuse an existing file) as `.article.<pid><seconds><5 random digits>` with mode `0600`, and delete it on send, abort, editor-launch failure, and program exit, including Ctrl-C.
 - Launch the editor and `password_command` directly, never through a shell; split a string value on whitespace, and use an array value as given.
 - Never retry `POST` automatically, directly or after a reconnect. A user-initiated resend reuses the article's generated `Message-ID`.
 - A failed `POST`'s server response text may be shown to the user, with control characters replaced and limited to one line, but must never be logged.

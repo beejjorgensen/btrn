@@ -61,6 +61,16 @@ pub(crate) fn random_token() -> String {
     token
 }
 
+/// A random number from 0 to 99999 for the composition file name. The
+/// standard library's `RandomState` is seeded from the operating system.
+pub(crate) fn random_five_digits() -> u32 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u32(std::process::id());
+    (hasher.finish() % 100_000) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +82,11 @@ mod tests {
         assert_eq!(first.len(), 32);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn random_five_digits_stay_below_100000() {
+        assert!((0..1000).all(|_| random_five_digits() < 100_000));
     }
 
     /// An encoded-word in the followed-up-on article decodes to line breaks;

@@ -6,6 +6,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// How many names `CompositionFile::create_in` tries before giving up.
+const NAME_ATTEMPTS: usize = 16;
+
+/// `.article.` followed by the process ID, the seconds since the epoch, and
+/// a zero-padded 5-digit random number, with no separators. Vim recognizes
+/// `.article.\d+` as a news article.
+fn composition_file_name(pid: u32, seconds: u64, random: u32) -> String {
+    format!(".article.{pid}{seconds}{random:05}")
+}
 
 #[derive(Debug)]
 pub struct CompositionFile {
@@ -13,15 +24,41 @@ pub struct CompositionFile {
 }
 
 impl CompositionFile {
-    /// Creates a new file readable and writable only by the user, with a
-    /// random name in the temporary directory (`$TMPDIR` when set).
+    /// Creates a new file readable and writable only by the user, named
+    /// `.article.<digits>` in the temporary directory (`$TMPDIR` when set).
     pub fn create(contents: &str) -> io::Result<Self> {
         Self::create_in(&std::env::temp_dir(), contents)
     }
 
     pub fn create_in(directory: &Path, contents: &str) -> io::Result<Self> {
-        let path = directory.join(format!("btrn-{}.txt", super::random_token()));
-        let mut file = private_file(&path)?;
+        Self::create_in_with(directory, contents, super::random_five_digits)
+    }
+
+    /// Like `create_in`, drawing the random part of the name from
+    /// `next_random`. A name that is already taken gets a new random part,
+    /// up to `NAME_ATTEMPTS` tries.
+    fn create_in_with(
+        directory: &Path,
+        contents: &str,
+        mut next_random: impl FnMut() -> u32,
+    ) -> io::Result<Self> {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let mut attempt = 1;
+        let (path, mut file) = loop {
+            let name = composition_file_name(std::process::id(), seconds, next_random());
+            let path = directory.join(name);
+            match private_file(&path) {
+                Ok(file) => break (path, file),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && attempt < NAME_ATTEMPTS =>
+                {
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let composition = Self { path };
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
@@ -116,7 +153,9 @@ mod tests {
         let path = file.path().to_owned();
         assert_eq!(file.read().unwrap(), b"hello\n");
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("btrn-") && name.ends_with(".txt"));
+        let digits = name.strip_prefix(".article.").unwrap();
+        assert!(!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()));
+        assert!(digits.starts_with(&std::process::id().to_string()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -125,6 +164,50 @@ mod tests {
         }
         drop(file);
         assert!(!path.exists());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn file_names_run_the_digits_together_with_a_padded_random_part() {
+        assert_eq!(
+            composition_file_name(42, 1_700_000_000, 7),
+            ".article.42170000000000007"
+        );
+        assert_eq!(composition_file_name(1, 2, 99_999), ".article.1299999");
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_new_random_part_up_to_a_limit() {
+        let directory = scratch_dir("collision");
+        let taken = |random| {
+            let seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            // Cover the next second too, in case the clock ticks over.
+            for seconds in [seconds, seconds + 1] {
+                let name = composition_file_name(std::process::id(), seconds, random);
+                fs::write(directory.join(name), "someone else's").unwrap();
+            }
+        };
+        taken(1);
+
+        let mut randoms = [1, 2].into_iter();
+        let file =
+            CompositionFile::create_in_with(&directory, "mine\n", || randoms.next().unwrap())
+                .unwrap();
+        assert!(file.path().to_string_lossy().ends_with("00002"));
+        assert_eq!(file.read().unwrap(), b"mine\n");
+        drop(file);
+
+        let mut calls = 0;
+        let error = CompositionFile::create_in_with(&directory, "mine\n", || {
+            calls += 1;
+            1
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(calls, NAME_ATTEMPTS);
         fs::remove_dir_all(&directory).unwrap();
     }
 

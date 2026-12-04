@@ -128,8 +128,13 @@ constructed and brought up in the editor (the `editor` setting in
 [environment variables](./environment.md)).
 
 The file is created in `$TMPDIR` (falling back to the platform temporary
-directory) with a random name ending in `.txt`, and with permissions
-readable and writable only by the user (mode `0600`). It is deleted when
+directory) with permissions readable and writable only by the user
+(mode `0600`), and is named `.article.` followed by the process ID, the
+seconds since the epoch, and a random 5-digit number zero-padded from
+`00000` to `99999`, with no separators (for example
+`.article.4821317650123400917`). Vim recognizes `.article.\d+` as a news
+article. The file is never opened if it already exists; a taken name gets
+a new random number, up to 16 tries. It is deleted when
 the followup is sent or aborted, when the editor cannot be launched, and
 when the program exits, including through Ctrl-C.
 
@@ -495,5 +500,9 @@ deleted. While the editor is running, Ctrl-C belongs to the editor.
 
 * The temporary composition file is the one exception to never persisting
   article bodies: the user's editor needs a file to edit.
+* The composition file name has no `.txt` suffix on any platform: it
+  would break Vim's `.article.\d+` match, every current filesystem allows
+  the long numeric extension, and the editor is run on the path directly,
+  so extension-based file associations do not matter.
 * The content type and encoding are fixed for now. They could become
   configurable later.
