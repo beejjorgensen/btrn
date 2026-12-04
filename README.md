@@ -1,27 +1,26 @@
 # btrn - Another trn
 
-Directed by Beej Jorgensen <beej@beej.us>; written by Claude and
-Copilot.
+This is a clone of the venerable
+[`trn`](https://en.wikipedia.org/wiki/Rn_(newsreader)) Usenet
+newsreader.
 
-This is an experiment to gain experience with agentic coding. *Use at
-your own risk.* See `LICENSE.md` for details.
+Development directed by Brian "Beej" Hall <beej@beej.us>; coded by
+Claude and Copilot. This is an experiment to gain experience with
+agentic coding. See `LICENSE.md` for indemnification details.
 
 I chose this project because I like trn but it didn't support UTF-8 or
 various content transfer encodings. And the existing ancient crufty code
 was just too terrible to contemplate. And it seemed like a good size to
 tackle without going crazy. (Old C version is about 50K loc.)
 
-This is a "from-scratch" implementation made without use of the original
-source. The UI is a clone.
+The original trn source code was not used in the production of btrn. At
+least, *I* didn't give it to the LLM. (Certainly the trn source code has
+been ingested by all the frontier models, however.) I've merely stolen
+the UI and UX.
 
-***This program is feature-incomplete!***
-
-***Everything is subject to change!***
-
-***Not all paths have been human-tested!***
-
-This README is for people. The authoritative specification lives in
-[docs/](docs/README.md); if this file and the docs disagree, the docs win.
+This README is for humans. The authoritative specification lives in
+[docs/](docs/README.md); if this file and the docs disagree, the docs
+win.
 
 ## Contents
 
@@ -120,23 +119,6 @@ This README is for people. The authoritative specification lives in
 btrn never saves article text, headers, or thread structure to disk;
 only the newsrc (subscriptions and read article numbers) is written.
 Passwords are never written anywhere.
-
-### In this repository
-
-| Path | What it is |
-| --- | --- |
-| `src/` | The Rust source. `src/main.rs` is the entry point and `src/cli.rs` parses the command line. |
-| `src/nntp/` | Talking to the news server. |
-| `src/decoder/` | MIME, charset, and header decoding. |
-| `src/model/`, `src/thread/`, `src/state/` | Articles, threading, and the program state behind each screen. |
-| `src/persistence/`, `src/config.rs` | Reading and writing the newsrc and config. |
-| `src/terminal/` | Drawing the screens and handling keys. |
-| `src/posting/` | Composing and checking posts. |
-| `tests/fixtures/` | Canned NNTP server conversations used by the tests. |
-| `docs/` | The full specification. Start with [docs/README.md](docs/README.md). Key bindings: [docs/screens.md](docs/screens.md). Config keys: [docs/persistence.md](docs/persistence.md). |
-| `scripts/check-docs.py` | Checks the docs and agent instructions for broken links and stale path rules. |
-| `AGENTS.md`, `CLAUDE.md`, `.github/` | Instructions and skills for the AI coding agents. |
-| `.devcontainer/` | The development container (see [Devcontainer](#devcontainer)). |
 
 ## Key Commands
 
@@ -529,3 +511,21 @@ Running Claude:
 ```
 devcontainer exec --workspace-folder . claude
 ```
+
+### In this repository
+
+| Path | What it is |
+| --- | --- |
+| `src/` | The Rust source. `src/main.rs` is the entry point and `src/cli.rs` parses the command line. |
+| `src/nntp/` | Talking to the news server. |
+| `src/decoder/` | MIME, charset, and header decoding. |
+| `src/model/`, `src/thread/`, `src/state/` | Articles, threading, and the program state behind each screen. |
+| `src/persistence/`, `src/config.rs` | Reading and writing the newsrc and config. |
+| `src/terminal/` | Drawing the screens and handling keys. |
+| `src/posting/` | Composing and checking posts. |
+| `tests/fixtures/` | Canned NNTP server conversations used by the tests. |
+| `docs/` | The full specification. Start with [docs/README.md](docs/README.md). Key bindings: [docs/screens.md](docs/screens.md). Config keys: [docs/persistence.md](docs/persistence.md). |
+| `scripts/check-docs.py` | Checks the docs and agent instructions for broken links and stale path rules. |
+| `AGENTS.md`, `CLAUDE.md`, `.github/` | Instructions and skills for the AI coding agents. |
+| `.devcontainer/` | The development container (see [Devcontainer](#devcontainer)). |
+
