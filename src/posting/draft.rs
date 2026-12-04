@@ -121,7 +121,7 @@ fn draft_text(lines: &[String], signature: Option<&str>) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     if let Some(signature) = signature {
-        text.push_str("-- \n");
+        text.push_str("\n-- \n");
         text.push_str(signature);
     }
     text
