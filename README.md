@@ -43,9 +43,9 @@ Some Usenet providers, with an eye for non-binary use:
 * [NewsDemon](https://www.newsdemon.com/)—Sells non-expiring 50 GB
   blocks for $3 Should last you about 100 years if you're just reading
   text groups.
-* [UsenetExpress](https://www.usenetexpress.com/)—Sells 500 GB blocks
-  for $20. Not sure if they expire. 1000 years of reading Usenet is
-  someone's personal hell.
+* [UsenetExpress](https://www.usenetexpress.com/)—Sells non-expiring 500
+  GB blocks for $20. 1000 years of reading Usenet is someone's personal
+  hell.
 * [GigaNews](https://giganews.com/)—$8/mo. Binaries galore.
 
 If you're new, [read up on
