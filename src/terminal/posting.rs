@@ -363,12 +363,6 @@ fn message_lines(messages: &[String], width: usize) -> Vec<String> {
     lines
 }
 
-/// Draws `lines` on a cleared screen with the cursor after the last line,
-/// separated by a space.
-fn render_lines(output: &mut impl Write, lines: &[String]) -> io::Result<()> {
-    render_screen(output, lines, " ")
-}
-
 /// Draws `lines` on a cleared screen followed by `trailing`, leaving the
 /// cursor at the end.
 fn render_screen(output: &mut impl Write, lines: &[String], trailing: &str) -> io::Result<()> {
@@ -565,7 +559,7 @@ pub(crate) fn run_post(
                         &mut message_id,
                         &format_date(SystemTime::now()),
                     );
-                    render_lines(&mut terminal.output, &["Posting...".to_owned()])?;
+                    render_screen(&mut terminal.output, &["Posting...".to_owned()], "")?;
                     match session.post(&article) {
                         Ok(()) => return Ok(PostingExit::ReturnToArticle),
                         Err(error) => {
@@ -973,12 +967,21 @@ mod tests {
     #[test]
     fn rendering_places_the_cursor_after_the_prompt_and_sanitizes() {
         let mut output = Vec::new();
-        render_lines(
+        render_screen(
             &mut output,
             &["one\u{1b}".to_owned(), "two [ny]".to_owned()],
+            " ",
         )
         .unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.ends_with("one\u{fffd}\r\ntwo [ny] "));
+    }
+
+    #[test]
+    fn the_posting_status_leaves_the_cursor_right_after_it() {
+        let mut output = Vec::new();
+        render_screen(&mut output, &["Posting...".to_owned()], "").unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.ends_with("Posting..."));
     }
 }
