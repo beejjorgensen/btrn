@@ -333,7 +333,8 @@ mod tests {
             ],
             "quoted\n",
         );
-        let ending = "\n-- \nExample Name\nexample.com\n";
+        // A blank line separates the body from the `-- ` delimiter.
+        let ending = "\n\n-- \nExample Name\nexample.com\n";
 
         let quoted = quoted_followup(&original, &identity);
         assert!(
