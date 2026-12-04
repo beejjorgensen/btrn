@@ -26,12 +26,13 @@ win.
 
 * [Usenet Info](#usenet-info)
 * [Quick Start](#quick-start)
+* [Important Files and Directories](#important-files-and-directories)
 * [Key Commands](#key-commands)
 * [config.toml](#configtoml)
 * [Complete Key Reference](#complete-key-reference)
 * [Command-Line Options](#command-line-options)
 * [Devcontainer](#devcontainer)
-* [Important Files and Directories](#important-files-and-directories)
+* [Directory Layout](#directory-layout)
 
 ## Usenet Info
 
@@ -530,7 +531,7 @@ Running Claude:
 devcontainer exec --workspace-folder . claude
 ```
 
-### In this repository
+## Directory Layout
 
 | Path | What it is |
 | --- | --- |
