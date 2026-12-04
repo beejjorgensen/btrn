@@ -2,6 +2,7 @@ use crate::state::selector_cursor::SelectorCommand;
 use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
 use crossterm::event::KeyCode;
 use crossterm::style::{Attribute, SetAttribute};
+use crossterm::terminal::{Clear, ClearType};
 use crossterm::QueueableCommand;
 use std::io::{self, Write};
 
@@ -91,6 +92,84 @@ pub(crate) fn write_line(
         output.queue(SetAttribute(Attribute::Reset))?;
     }
     Ok(())
+}
+
+/// The message on a selector's status line, the screen's bottom row. Any
+/// key on the selector clears it; until then redraws keep showing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StatusLine {
+    text: String,
+}
+
+impl StatusLine {
+    /// Shows `text` on the status line; an empty `text` clears it.
+    pub(crate) fn set(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+    }
+
+    /// Clears the status line, returning whether it held a message, so the
+    /// row needs erasing.
+    pub(crate) fn clear(&mut self) -> bool {
+        !std::mem::take(&mut self.text).is_empty()
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The shortest selector screen with a status line: the two header rows,
+/// at least one list row, the prompt, and the status line. Shorter screens
+/// keep the prompt free to use the bottom row.
+const MIN_STATUS_HEIGHT: u16 = 5;
+
+/// The selector status line's row: the bottom row, when the screen is tall
+/// enough to have one.
+pub(crate) fn status_row(height: u16) -> Option<u16> {
+    (height >= MIN_STATUS_HEIGHT).then(|| height - 1)
+}
+
+/// The lowest row a selector prompt may use: just above the status line.
+pub(crate) fn last_prompt_row(height: u16) -> u16 {
+    status_row(height).unwrap_or(height).saturating_sub(1)
+}
+
+/// The rows a selector page can fill with its list: the screen less the
+/// header and its blank row, the blank row and prompt below the list, and
+/// the status line.
+pub(crate) fn list_capacity(height: u16) -> usize {
+    usize::from(height)
+        .saturating_sub(4)
+        .saturating_sub(usize::from(status_row(height).is_some()))
+}
+
+/// Draws `text` on the status line in plain video, replacing what was
+/// there. The terminal cursor is left on the status line; callers place it
+/// afterwards. Nothing is drawn on a screen with no status line.
+pub(crate) fn write_status(
+    output: &mut impl Write,
+    text: &str,
+    width: u16,
+    height: u16,
+) -> io::Result<()> {
+    let Some(row) = status_row(height) else {
+        return Ok(());
+    };
+    output
+        .queue(MoveTo(0, row))?
+        .queue(Clear(ClearType::CurrentLine))?;
+    write_line(output, text, false, width, false)
+}
+
+/// Blanks the status line, leaving the terminal cursor where it was.
+pub(crate) fn erase_status(output: &mut impl Write, width: u16, height: u16) -> io::Result<()> {
+    if status_row(height).is_none() {
+        return Ok(());
+    }
+    output.queue(SavePosition)?;
+    write_status(output, "", width, height)?;
+    output.queue(RestorePosition)?;
+    output.flush()
 }
 
 pub(crate) fn write_mark(output: &mut impl Write, x: u16, y: u16, marked: bool) -> io::Result<()> {
@@ -271,6 +350,63 @@ mod tests {
 
         output.clear();
         show_selection(&mut output, None, None).unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn status_line_set_and_clear() {
+        let mut status = StatusLine::default();
+        assert_eq!(status.text(), "");
+        assert!(!status.clear());
+        status.set("New articles");
+        assert_eq!(status.text(), "New articles");
+        assert!(status.clear());
+        assert_eq!(status.text(), "");
+        assert!(!status.clear());
+        status.set("x");
+        status.set("");
+        assert!(!status.clear());
+    }
+
+    #[test]
+    fn the_status_line_takes_the_bottom_row_of_screens_tall_enough() {
+        assert_eq!(status_row(3), None);
+        assert_eq!(status_row(4), None);
+        assert_eq!(status_row(5), Some(4));
+        assert_eq!(status_row(8), Some(7));
+        assert_eq!(last_prompt_row(3), 2);
+        assert_eq!(last_prompt_row(4), 3);
+        assert_eq!(last_prompt_row(5), 3);
+        assert_eq!(last_prompt_row(8), 6);
+        assert_eq!(list_capacity(3), 0);
+        assert_eq!(list_capacity(4), 0);
+        assert_eq!(list_capacity(5), 0);
+        assert_eq!(list_capacity(6), 1);
+        assert_eq!(list_capacity(8), 3);
+    }
+
+    #[test]
+    fn status_is_written_plain_on_the_bottom_row_sanitized_and_fitted() {
+        let mut output = Vec::new();
+        write_status(&mut output, "new\u{1b}articles", 8, 10).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "\u{1b}[10;1H\u{1b}[2Knew\u{fffd}art…"
+        );
+
+        let mut output = Vec::new();
+        write_status(&mut output, "hidden", 80, 4).unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn erasing_the_status_keeps_the_cursor_in_place() {
+        let mut output = Vec::new();
+        erase_status(&mut output, 80, 6).unwrap();
+        assert_eq!(output, b"\x1b7\x1b[6;1H\x1b[2K\x1b8");
+
+        let mut output = Vec::new();
+        erase_status(&mut output, 80, 4).unwrap();
         assert!(output.is_empty());
     }
 

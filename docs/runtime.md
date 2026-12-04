@@ -135,7 +135,8 @@ connection and groups are reloaded. `run_group_selector` in `src/main.rs` handle
    server's state with the new one's: its newsrc, group rows, posting
    settings, and the newsgroup order from its config. Marks start empty.
 4. On failure the old session and state stay, and the newsgroup selector
-   shows `Could not switch to <server>: <error>` in place of its prompt.
+   shows `Could not switch to <server>: <error>` on its
+   [status line](./screens.md#selector-status-line--implemented).
 5. It reopens the full screen on the newsgroup selector.
 
 When the target is the current server (only one is configured), it instead

@@ -31,7 +31,7 @@ pub(crate) fn thread_pages(
     height: u16,
 ) -> Vec<ThreadPage> {
     let mut pages = Vec::new();
-    let capacity = usize::from(height).saturating_sub(4);
+    let capacity = selector::list_capacity(height);
     if capacity == 0 {
         return vec![ThreadPage::default()];
     }
@@ -245,7 +245,7 @@ pub(crate) fn cursor_row(
 }
 
 /// The row of the `-- Select Threads --` prompt: one blank row below the
-/// list, or the bottom row when the list fills the screen.
+/// list, or the row above the status line when the list fills the screen.
 pub(crate) fn thread_prompt_row(threads: &ThreadList, page: &ThreadPage, height: u16) -> u16 {
     let list_lines = if threads.rows.is_empty() {
         1
@@ -257,7 +257,7 @@ pub(crate) fn thread_prompt_row(threads: &ThreadList, page: &ThreadPage, height:
     };
     let row = 3usize
         .saturating_add(list_lines)
-        .min(usize::from(height.saturating_sub(1)));
+        .min(usize::from(selector::last_prompt_row(height)));
     u16::try_from(row).unwrap_or(u16::MAX)
 }
 
@@ -275,8 +275,8 @@ pub(crate) fn page_thread_row_y(page: &ThreadPage, row_index: usize) -> Option<u
 }
 
 /// Draws the whole thread-selector screen for the cursor's page, showing a
-/// `+` beside each thread whose root is in `marked_threads`, and leaves the
-/// terminal cursor on the cursor's letter.
+/// `+` beside each thread whose root is in `marked_threads` and `status` on
+/// the status line, and leaves the terminal cursor on the cursor's letter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_thread_list(
     output: &mut impl Write,
@@ -285,6 +285,7 @@ pub(crate) fn render_thread_list(
     cursor: SelectorCursor,
     state: &SessionState,
     pages: &[ThreadPage],
+    status: &str,
     width: u16,
     height: u16,
 ) -> io::Result<()> {
@@ -382,6 +383,7 @@ pub(crate) fn render_thread_list(
         width,
         true,
     )?;
+    selector::write_status(output, status, width, height)?;
     selector::place_cursor(output, cursor_row(&page, threads, cursor))
 }
 
@@ -482,6 +484,7 @@ mod tests {
                 cursor,
                 &data,
                 &pages,
+                "",
                 80,
                 10,
             )
@@ -517,13 +520,14 @@ mod tests {
             SelectorCursor::default(),
             &data,
             &pages,
+            "",
             80,
             10,
         )
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(lettered_rows(&pages[0], &threads).is_empty());
-        assert!(rendered.ends_with("q: quit\u{1b}[0m"));
+        assert!(rendered.ends_with("q: quit\u{1b}[0m\u{1b}[10;1H\u{1b}[2K"));
         assert_eq!(thread_prompt_row(&threads, &pages[0], 10), 4);
     }
 
@@ -614,6 +618,7 @@ mod tests {
                 SelectorCursor::default(),
                 data,
                 &pages,
+                "",
                 80,
                 10,
             )
@@ -652,6 +657,7 @@ mod tests {
             SelectorCursor::default(),
             &data,
             &pages,
+            "",
             80,
             10,
         )
@@ -665,8 +671,8 @@ mod tests {
     }
 
     #[test]
-    fn full_thread_page_keeps_one_blank_row_before_bottom_prompt() {
-        let data = session_with_threads(4);
+    fn full_thread_page_keeps_one_blank_row_before_the_prompt_above_the_status_line() {
+        let data = session_with_threads(3);
         let threads = unread_threads(&data);
         let pages = thread_pages(&threads, &data, 8);
         let mut output = Vec::new();
@@ -678,14 +684,44 @@ mod tests {
             SelectorCursor::default(),
             &data,
             &pages,
+            "",
             80,
             8,
         )
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
 
-        assert_eq!(pages[0].entries.len(), 4);
-        assert!(rendered.contains("\u{1b}[8;1H"));
+        // Rows 3-5 list threads, row 6 is blank, row 7 is the prompt, and
+        // row 8 is the empty status line.
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].entries.len(), 3);
+        assert_eq!(thread_prompt_row(&threads, &pages[0], 8), 6);
+        assert!(rendered.contains("\u{1b}[7;1H\u{1b}[7m-- Select Threads"));
+        assert!(rendered.contains("\u{1b}[8;1H\u{1b}[2K"));
+    }
+
+    #[test]
+    fn a_status_shows_on_the_bottom_row_and_the_cursor_returns_to_its_letter() {
+        let data = session_with_threads(3);
+        let threads = unread_threads(&data);
+        let pages = thread_pages(&threads, &data, 8);
+        let mut output = Vec::new();
+
+        render_thread_list(
+            &mut output,
+            &threads,
+            &BTreeSet::new(),
+            SelectorCursor::default(),
+            &data,
+            &pages,
+            "New articles\u{7}",
+            80,
+            8,
+        )
+        .unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+
+        assert!(rendered.ends_with("\u{1b}[8;1H\u{1b}[2KNew articles\u{fffd}\u{1b}[3;1H"));
     }
 
     #[test]
@@ -701,7 +737,7 @@ mod tests {
         )
         .unwrap();
         let threads = ThreadList::from_session(&data, "comp.test").unwrap();
-        let pages = thread_pages(&threads, &data, 7);
+        let pages = thread_pages(&threads, &data, 8);
 
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].entries.len(), 2);
@@ -763,7 +799,7 @@ mod tests {
         )
         .unwrap();
         let threads = ThreadList::from_session(&data, "comp.test").unwrap();
-        let pages = thread_pages(&threads, &data, 7);
+        let pages = thread_pages(&threads, &data, 8);
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].entries[0].index, 0);
         assert_eq!(pages[0].entries[0].omitted_authors, 2);
@@ -777,8 +813,9 @@ mod tests {
             SelectorCursor::default(),
             &data,
             &pages,
+            "",
             80,
-            7,
+            8,
         )
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
@@ -827,6 +864,7 @@ mod tests {
             SelectorCursor::default(),
             &data,
             &pages,
+            "",
             80,
             5,
         )

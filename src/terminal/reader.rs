@@ -15,7 +15,7 @@ use crate::terminal::article_view::{
 };
 use crate::terminal::group_command::{confirm_operation_for_key, ConfirmOperation};
 use crate::terminal::posting::{run_post, run_unquoted_post, PostKind, PostingExit};
-use crate::terminal::selector;
+use crate::terminal::selector::{self, StatusLine};
 use crate::terminal::session::TerminalSession;
 use crate::terminal::thread_selector::{
     cursor_row, lettered_rows, page_thread_row_y, render_thread_list, thread_pages,
@@ -279,6 +279,8 @@ pub struct ReaderState {
     previous_article: Option<u64>,
     /// A one-time message shown after the article prompt on the next redraw.
     notice: Option<&'static str>,
+    /// The thread selector's status line; always empty in the article view.
+    status: StatusLine,
     /// Headers shown for the current article; each new article starts
     /// filtered.
     header_mode: HeaderMode,
@@ -379,9 +381,23 @@ impl ReaderState {
             current_article: None,
             previous_article: None,
             notice: None,
+            status: StatusLine::default(),
             header_mode: HeaderMode::Filtered,
             text_width,
         }
+    }
+
+    /// Shows `text` on the thread selector's status line until the next
+    /// key. Ignored in the article view, which has no status line.
+    pub(crate) fn set_status(&mut self, text: impl Into<String>) {
+        if self.screen() == ReaderScreen::Threads {
+            self.status.set(text);
+        }
+    }
+
+    /// Clears the status line, returning whether the row needs erasing.
+    pub(crate) fn clear_status(&mut self) -> bool {
+        self.status.clear()
     }
 
     pub fn screen(&self) -> ReaderScreen {
@@ -999,6 +1015,7 @@ pub(crate) fn run_interactive_in_session(
                         reader_state.thread_cursor,
                         state,
                         &pages,
+                        reader_state.status.text(),
                         width,
                         height,
                     )?;
@@ -1083,6 +1100,12 @@ pub(crate) fn run_interactive_in_session(
             }
             _ => continue,
         };
+        // Only the thread selector can have a status: `set_status` ignores
+        // the article view, and this clears it before any key can open one.
+        if reader_state.clear_status() {
+            let (width, height) = terminal::size()?;
+            selector::erase_status(&mut terminal.output, width, height)?;
+        }
         if asking_catch_up {
             match reader_state
                 .answer_catch_up(state, confirm_operation_for_key(key))
@@ -2028,6 +2051,32 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_is_only_set_on_the_thread_selector() {
+        let data = session_with_threads(3);
+        let mut reader = reader_for(&data);
+        assert!(!reader.clear_status());
+        reader.set_status("New articles have arrived");
+        assert_eq!(reader.status.text(), "New articles have arrived");
+        assert!(reader.clear_status());
+        assert!(!reader.clear_status());
+
+        reader.start_reading(&data).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        reader.set_status("ignored over an article");
+        assert_eq!(reader.status.text(), "");
+        assert!(!reader.clear_status());
+    }
+
+    #[test]
+    fn the_catch_up_question_stays_above_the_status_line() {
+        let data = session_with_threads(3);
+        let reader = reader_for(&data);
+        // Three threads fill an 8-row screen: the prompt, and so the
+        // question, is on row 7, above the status line on row 8.
+        assert_eq!(question_row(&reader, &data, 8), Some(6));
+    }
+
+    #[test]
     fn more_unread_excludes_the_current_and_already_read_articles() {
         let mut data = thread_session();
         let reader = reader_for(&data);
@@ -2042,7 +2091,7 @@ mod tests {
     fn marks_persist_across_pages_and_space_starts_marked_threads_on_last_page() {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         assert_eq!(pages.len(), 3);
 
         assert_eq!(reader.toggle_letter('a', &pages[0]), Some((0, true)));
@@ -2056,8 +2105,9 @@ mod tests {
             reader.thread_cursor,
             &data,
             &pages,
+            "",
             80,
-            6,
+            7,
         )
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
@@ -2095,7 +2145,7 @@ mod tests {
 
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         assert!(pages.len() > 1);
         assert_eq!(reader.start_marked_threads(&data), Ok(false));
         assert_eq!(reader.screen(), ReaderScreen::Threads);
@@ -2112,7 +2162,7 @@ mod tests {
     fn space_advances_until_last_page_then_unmarked_means_all_threads() {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         assert!(!reader.thread_cursor.is_last_page(pages.len()));
         reader.thread_cursor.next_page(pages.len());
         assert_eq!(reader.thread_cursor.page(), 1);
@@ -2128,7 +2178,7 @@ mod tests {
     fn previous_and_next_page_clamp_at_ends_and_resize_clamps_page_index() {
         let data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        let small_pages = thread_pages(&reader.threads, &data, 6);
+        let small_pages = thread_pages(&reader.threads, &data, 7);
         reader.thread_cursor.previous_page();
         assert_eq!(reader.thread_cursor.page(), 0);
         reader.thread_cursor.next_page(small_pages.len());
@@ -3113,7 +3163,7 @@ mod tests {
     fn junking_marked_threads_removes_them_and_clamps_the_page() {
         let mut data = session_with_threads(5);
         let mut reader = reader_for(&data);
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         assert_eq!(pages.len(), 3);
         assert_eq!(roots(&reader), [5, 4, 3, 2, 1]);
         // Mark the threads on the last two pages, then junk from the last.
@@ -3130,7 +3180,7 @@ mod tests {
         assert!(data.is_read("comp.test", 1) && data.is_read("comp.test", 2));
         assert!(!data.is_read("comp.test", 3));
         assert_eq!(reader.screen(), ReaderScreen::Threads);
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         reader.fit_thread_cursor(&pages);
         assert_eq!(reader.thread_cursor.page(), 1);
 
@@ -3142,7 +3192,7 @@ mod tests {
         reader.toggle_letter('a', &pages[1]).unwrap();
         assert_eq!(reader.junk_marked_threads(&mut data), Ok(true));
         assert!(reader.threads.rows.is_empty());
-        let pages = thread_pages(&reader.threads, &data, 6);
+        let pages = thread_pages(&reader.threads, &data, 7);
         reader.fit_thread_cursor(&pages);
         assert_eq!(reader.thread_cursor.page(), 0);
         let mut output = Vec::new();
@@ -3153,8 +3203,9 @@ mod tests {
             reader.thread_cursor,
             &data,
             &pages,
+            "",
             80,
-            6,
+            7,
         )
         .unwrap();
         assert!(String::from_utf8(output).unwrap().contains("No threads"));

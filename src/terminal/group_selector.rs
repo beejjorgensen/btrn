@@ -6,7 +6,7 @@ use crate::state::selector_cursor::{SelectorCommand, SelectorCursor};
 use crate::terminal::group_command::{
     self, CommandPrompt, CommandResults, CommandView, ConfirmOperation, PromptStep, ResultsStep,
 };
-use crate::terminal::selector;
+use crate::terminal::selector::{self, StatusLine};
 use crate::terminal::session::TerminalSession;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
@@ -123,6 +123,7 @@ struct GroupSelectorScreen {
     order: GroupOrder,
     /// The current server's name, shown in the header; empty shows none.
     server: String,
+    status: StatusLine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +143,18 @@ impl GroupSelectorScreen {
             cursor: SelectorCursor::default(),
             order,
             server: String::new(),
+            status: StatusLine::default(),
         }
+    }
+
+    /// Shows `text` on the status line until the next key.
+    fn set_status(&mut self, text: impl Into<String>) {
+        self.status.set(text);
+    }
+
+    /// Clears the status line, returning whether the row needs erasing.
+    fn clear_status(&mut self) -> bool {
+        self.status.clear()
     }
 
     /// Shows the rows in `order`, with the cursor back on the first row.
@@ -208,9 +220,7 @@ impl GroupSelectorScreen {
 }
 
 fn group_pages(groups: &GroupSelector, height: u16) -> Vec<GroupPage> {
-    let capacity = usize::from(height)
-        .saturating_sub(4)
-        .min(selector::SELECTION_LETTER_COUNT);
+    let capacity = selector::list_capacity(height).min(selector::SELECTION_LETTER_COUNT);
     if capacity == 0 {
         return vec![GroupPage {
             entries: Vec::new(),
@@ -233,13 +243,14 @@ fn group_pages(groups: &GroupSelector, height: u16) -> Vec<GroupPage> {
 }
 
 /// The row of the `-- Select a newsgroup --` prompt: one blank row below
-/// the list, or the bottom row when the list fills the screen.
+/// the list, or the row above the status line when the list fills the
+/// screen.
 fn prompt_row(screen: &GroupSelectorScreen, page: &GroupPage, height: u16) -> u16 {
     let placeholder = usize::from(screen.groups.rows.is_empty() && height > 5);
     let list_lines = page.entries.len() + placeholder;
     let row = 3usize
         .saturating_add(list_lines)
-        .min(usize::from(height.saturating_sub(1)));
+        .min(usize::from(selector::last_prompt_row(height)));
     u16::try_from(row).unwrap_or(u16::MAX)
 }
 
@@ -260,9 +271,6 @@ enum Mode {
     ConfirmSubscribe(String),
     /// The order question after `O`.
     Order,
-    /// A message on the prompt row until the next key, which then acts as
-    /// in `Select`.
-    Notice(String),
 }
 
 impl Mode {
@@ -272,7 +280,6 @@ impl Mode {
             Self::Command(prompt) => Some(group_command::prompt_text(&prompt.input)),
             Self::ConfirmSubscribe(group) => Some(group_command::subscribe_question(group)),
             Self::Order => Some(ORDER_QUESTION.to_owned()),
-            Self::Notice(text) => Some(text.clone()),
             Self::Select | Self::Results(_) => None,
         }
     }
@@ -311,8 +318,8 @@ const LOADING_GROUP_LIST: &str = "Loading newsgroup list...";
 /// groups not yet read survive a reading run. `order` works the same way:
 /// the groups are shown in it, and a changed order is written back.
 ///
-/// `server` is the server's name, else its host, shown in the header. `notice`, if any, replaces the
-/// prompt until the first key.
+/// `server` is the server's name, else its host, shown in the header.
+/// `status`, if any, is shown on the status line until the first key.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_interactive_in_session(
     subscribed: &ActiveGroupList,
@@ -322,17 +329,19 @@ pub(crate) fn run_interactive_in_session(
     marks: &mut BTreeSet<String>,
     order: &mut GroupOrder,
     server: &str,
-    notice: Option<String>,
+    status: Option<String>,
     terminal: &mut TerminalSession,
 ) -> io::Result<GroupSelectorExit> {
     let mut groups = GroupSelector::from_active(subscribed, newsrc);
     groups.restore_marks(marks);
     let mut screen = GroupSelectorScreen::new(groups, newsrc, *order);
     screen.server = server.to_owned();
-    let mode = notice.map_or(Mode::Select, Mode::Notice);
+    if let Some(status) = status {
+        screen.set_status(status);
+    }
     let exit = run_screen(
         &mut screen,
-        mode,
+        Mode::Select,
         full_list,
         fetch_full_list,
         newsrc,
@@ -359,11 +368,7 @@ fn run_screen(
         if redraw {
             let (width, height) = terminal::size()?;
             match &mut mode {
-                Mode::Select
-                | Mode::Command(_)
-                | Mode::ConfirmSubscribe(_)
-                | Mode::Order
-                | Mode::Notice(_) => {
+                Mode::Select | Mode::Command(_) | Mode::ConfirmSubscribe(_) | Mode::Order => {
                     let pages = group_pages(&screen.groups, height);
                     screen.fit_cursor(&pages);
                     render_group_list(&mut terminal.output, screen, newsrc, &pages, width, height)?;
@@ -388,6 +393,10 @@ fn run_screen(
             Event::Key(key) => key,
             _ => continue,
         };
+        if screen.clear_status() {
+            let (width, height) = terminal::size()?;
+            selector::erase_status(&mut terminal.output, width, height)?;
+        }
         match &mut mode {
             Mode::Command(prompt) => {
                 match prompt.apply(group_command::prompt_operation_for_key(key)) {
@@ -504,10 +513,6 @@ fn run_screen(
                     OrderOperation::Ignore => {}
                 }
                 continue;
-            }
-            Mode::Notice(_) => {
-                mode = Mode::Select;
-                redraw = true;
             }
             Mode::Select => {}
         }
@@ -698,6 +703,7 @@ fn render_group_list(
             true,
         )?;
     }
+    selector::write_status(output, screen.status.text(), width, height)?;
     selector::place_cursor(output, screen.cursor_row(&page))
 }
 
@@ -851,13 +857,13 @@ mod tests {
         render_group_list(&mut output, &empty, &newsrc, &pages, 80, 10).unwrap();
         assert!(String::from_utf8(output)
             .unwrap()
-            .ends_with("q: quit\u{1b}[0m"));
+            .ends_with("q: quit\u{1b}[0m\u{1b}[10;1H\u{1b}[2K"));
     }
 
     #[test]
     fn paging_and_resizing_keep_the_cursor_on_an_existing_row() {
         let mut screen = screen(6);
-        let pages = group_pages(&screen.groups, 8);
+        let pages = group_pages(&screen.groups, 9);
         assert_eq!(pages.len(), 2);
         screen.apply_selector(SelectorCommand::Up, &pages[0]);
         assert_eq!(screen.cursor.slot(), 3);
@@ -960,7 +966,7 @@ mod tests {
     #[test]
     fn group_pagination_reserves_header_footer_and_caps_selection_letters() {
         let groups = groups(30);
-        let pages = group_pages(&groups, 8);
+        let pages = group_pages(&groups, 9);
 
         assert_eq!(pages.len(), 8);
         assert_eq!(pages[0].entries, [0, 1, 2, 3]);
@@ -973,7 +979,7 @@ mod tests {
     #[test]
     fn group_pages_leave_a_blank_row_before_the_footer() {
         let groups = groups(10);
-        let pages = group_pages(&groups, 8);
+        let pages = group_pages(&groups, 9);
 
         assert_eq!(pages[0].entries.len(), 4);
         assert_eq!(group_row_y(&pages[0], 3), Some(5));
@@ -1043,7 +1049,7 @@ mod tests {
         assert_eq!(screen.start_marked(), None);
         assert_eq!(screen.cursor.page(), 0);
 
-        let pages = group_pages(&screen.groups, 6);
+        let pages = group_pages(&screen.groups, 7);
         assert_eq!(screen.toggle_letter('b', &pages[0]), Some((1, true)));
         assert_eq!(screen.toggle_letter('a', &pages[0]), Some((0, true)));
         assert_eq!(
@@ -1104,10 +1110,31 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_replaces_the_prompt() {
-        let notice = "Could not switch to eternal: connection failed".to_owned();
-        assert_eq!(Mode::Notice(notice.clone()).prompt_line(), Some(notice));
-        assert_eq!(Mode::Select.prompt_line(), None);
+    fn a_status_shows_on_the_bottom_row_below_the_prompt() {
+        let newsrc = subscribed_newsrc(4);
+        let mut screen = GroupSelectorScreen::new(groups(4), &newsrc, GroupOrder::default());
+        let pages = group_pages(&screen.groups, 8);
+        screen.set_status("Could not switch to eternal: connection failed");
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+
+        // The full page's prompt is on row 7, the status on row 8, and the
+        // cursor goes back to the `a` row.
+        assert_eq!(pages[0].entries.len(), 3);
+        let (_, prompt) = rendered.split_once("\u{1b}[7;1H").unwrap();
+        assert!(prompt.contains("-- Select a newsgroup"));
+        assert!(rendered.ends_with(
+            "\u{1b}[8;1H\u{1b}[2KCould not switch to eternal: connection failed\u{1b}[3;1H"
+        ));
+
+        assert!(screen.clear_status());
+        assert!(!screen.clear_status());
+        let mut output = Vec::new();
+        render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .ends_with("\u{1b}[8;1H\u{1b}[2K\u{1b}[3;1H"));
     }
 
     #[test]
@@ -1213,17 +1240,22 @@ mod tests {
     }
 
     #[test]
-    fn full_group_page_keeps_one_blank_row_before_bottom_prompt() {
-        let newsrc = subscribed_newsrc(4);
-        let screen = GroupSelectorScreen::new(groups(4), &newsrc, GroupOrder::default());
+    fn full_group_page_keeps_one_blank_row_before_the_prompt_above_the_status_line() {
+        let newsrc = subscribed_newsrc(3);
+        let screen = GroupSelectorScreen::new(groups(3), &newsrc, GroupOrder::default());
         let pages = group_pages(&screen.groups, 8);
         let mut output = Vec::new();
 
         render_group_list(&mut output, &screen, &newsrc, &pages, 80, 8).unwrap();
         let rendered = String::from_utf8(output).unwrap();
 
-        assert_eq!(pages[0].entries.len(), 4);
-        assert!(rendered.contains("\u{1b}[8;1H"));
+        // Rows 3-5 list groups, row 6 is blank, row 7 is the prompt, and
+        // row 8 is the empty status line.
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].entries.len(), 3);
+        assert_eq!(prompt_row(&screen, &pages[0], 8), 6);
+        assert!(rendered.contains("\u{1b}[7;1H\u{1b}[7m-- Select a newsgroup"));
+        assert!(rendered.contains("\u{1b}[8;1H\u{1b}[2K"));
     }
 
     #[test]

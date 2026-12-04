@@ -439,8 +439,8 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
     let mut terminal_session = TerminalSession::enter()
         .unwrap_or_else(|error| fail(format_args!("could not initialize terminal: {error}")));
     let mut deferred = Vec::new();
-    // Shown in place of the selector prompt, once.
-    let mut notice = None;
+    // Shown on the newsgroup selector's status line until the next key.
+    let mut status = None;
     'run: loop {
         let config = &configs.servers[active.index];
         let ActiveServer {
@@ -465,7 +465,7 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
             group_marks,
             group_order,
             config.label(),
-            notice.take(),
+            status.take(),
             &mut terminal_session,
         ) {
             Ok(GroupSelectorExit::Read(selected_groups)) => selected_groups,
@@ -509,7 +509,7 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
                         Ok(next) => std::mem::replace(&mut active, next).session.quit(),
                         Err(message) => {
                             startup_status::end_line();
-                            notice = Some(format!(
+                            status = Some(format!(
                                 "Could not switch to {}: {message}",
                                 configs.servers[index].label()
                             ));

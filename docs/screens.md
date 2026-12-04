@@ -98,6 +98,28 @@ letter itself. The cursor's page and row are a `SelectorCursor`
 * While the newsgroup selector's `Cmd:` prompt or the thread selector's
   catch-up question is shown, the cursor is on that line instead.
 
+### Selector Status Line — Implemented
+
+On both selectors the bottom row of the screen is the status line, kept free
+of the list and the prompt. It is blank unless a message is set, and it shows
+the message in plain video, cut to the screen width, with control characters
+replaced as in other server text.
+
+* The message is a `StatusLine` (`src/terminal/selector.rs`), held by the
+  newsgroup selector's screen state and by `ReaderState` for the thread
+  selector. Setting an empty message clears it.
+  `ReaderState::set_status` does nothing in the article view, so a message is
+  never shown over an article.
+* The next key on the selector clears the message and erases the row, then
+  has its usual effect. A resize redraws the message.
+* Screens shorter than 5 rows have no status line; their prompt may use the
+  bottom row (`status_row` in `src/terminal/selector.rs`).
+* The article view is unaffected: its `--MORE--` and end-of-article prompts
+  stay on the bottom row.
+
+The newsgroup selector shows a failed server switch here (see
+[switching servers](./runtime.md#multiple-servers--implemented)).
+
 ## Newsgroup Selector — Implemented
 
 ```
@@ -129,7 +151,8 @@ and the prompt line.
 
 The prompt line should appear one line below that blank line. It should not
 be pinned to the bottom of the screen when there is unused space below it.
-When the list fills the available space, the prompt may be at the bottom.
+When the list fills the available space, the prompt is on the second-to-last
+row, above the [status line](#selector-status-line--implemented).
 
 Typing the letter beside a newsgroup marks it for reading. A `+` appears
 immediately after the letter without shifting the rest of the row. Multiple
@@ -406,7 +429,8 @@ and the prompt line.
 
 The prompt line should appear one line below that blank line. It should not
 be pinned to the bottom of the screen when there is unused space below it.
-When the list fills the available space, the prompt may be at the bottom.
+When the list fills the available space, the prompt is on the second-to-last
+row, above the [status line](#selector-status-line--implemented).
 
 The thread article count should be at column 23-25 (inclusive, 1-based),
 right justified.
