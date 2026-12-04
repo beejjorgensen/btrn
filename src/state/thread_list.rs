@@ -18,6 +18,39 @@ pub struct ThreadRow {
     pub decode_issues: Vec<DecodeIssue>,
 }
 
+/// The article a thread selector row leads with: its first unread article,
+/// or its first article when every article is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLead {
+    /// The decoded Subject header, or the row's subject when the article
+    /// has none.
+    pub subject: String,
+    /// The article has no parent, neither loaded nor referenced, so it
+    /// starts the thread rather than replying in it.
+    pub is_root: bool,
+}
+
+impl ThreadRow {
+    pub fn lead(&self, state: &SessionState) -> ThreadLead {
+        let group = state.groups.get(&self.group_name);
+        let number = self
+            .article_numbers
+            .iter()
+            .find(|number| !state.is_read(&self.group_name, **number))
+            .or_else(|| self.article_numbers.first())
+            .copied();
+        let subject = number
+            .and_then(|number| group?.articles.get(&number))
+            .and_then(|metadata| metadata.subject.as_deref())
+            .map(|subject| decode_header_value(b"Subject", subject).0)
+            .unwrap_or_else(|| self.subject.clone());
+        let is_root = number
+            .and_then(|number| group?.threads.nodes.get(&number))
+            .is_some_and(|node| node.parent.is_none() && node.unresolved_parent.is_none());
+        ThreadLead { subject, is_root }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ThreadList {
     pub group_name: String,
@@ -232,6 +265,72 @@ mod tests {
             .unwrap();
         let list = ThreadList::from_session(&state, "comp.test").unwrap();
         assert!(list.rows[0].has_unresolved_parent);
+    }
+
+    #[test]
+    fn lead_is_the_root_until_it_is_read_then_the_first_unread_reply() {
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    LoadedArticle {
+                        article_number: 1,
+                        metadata: metadata("root", &[], "topic", "invalid"),
+                    },
+                    LoadedArticle {
+                        article_number: 2,
+                        metadata: metadata(
+                            "reply",
+                            &["root"],
+                            "Re: =?UTF-8?Q?caf=C3=A9?=",
+                            "invalid",
+                        ),
+                    },
+                ],
+            )
+            .unwrap();
+        let row = |state: &SessionState| {
+            ThreadList::from_session(state, "comp.test")
+                .unwrap()
+                .rows
+                .remove(0)
+        };
+
+        assert_eq!(
+            row(&state).lead(&state),
+            ThreadLead {
+                subject: "topic".to_owned(),
+                is_root: true,
+            }
+        );
+        state.mark_article_read("comp.test", 1).unwrap();
+        assert_eq!(
+            row(&state).lead(&state),
+            ThreadLead {
+                subject: "Re: caf\u{e9}".to_owned(),
+                is_root: false,
+            }
+        );
+        state.mark_article_read("comp.test", 2).unwrap();
+        assert!(row(&state).lead(&state).is_root);
+    }
+
+    #[test]
+    fn lead_whose_parent_is_not_loaded_is_not_the_root() {
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [LoadedArticle {
+                    article_number: 8,
+                    metadata: metadata("a", &["gone"], "Re: topic", "invalid"),
+                }],
+            )
+            .unwrap();
+        let list = ThreadList::from_session(&state, "comp.test").unwrap();
+        assert_eq!(list.rows[0].root_article_number, 8);
+        assert!(!list.rows[0].lead(&state).is_root);
     }
 
     #[test]

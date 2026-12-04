@@ -3,7 +3,7 @@
 
 use crate::decoder::decode_header_value;
 use crate::state::selector_cursor::SelectorCursor;
-use crate::state::thread_list::{ThreadList, ThreadRow};
+use crate::state::thread_list::{ThreadLead, ThreadList, ThreadRow};
 use crate::state::SessionState;
 use crate::terminal::selector;
 use crossterm::queue;
@@ -166,6 +166,23 @@ fn truncate_thread_author(author: &str) -> String {
     truncated
 }
 
+/// The subject a thread selector row shows. A thread's root shows its
+/// subject as written; a reply drops every leading `Re: `, in any letter
+/// case, and shows a single `>` instead.
+fn display_subject(lead: &ThreadLead) -> String {
+    if lead.is_root {
+        return lead.subject.clone();
+    }
+    let mut subject = lead.subject.as_str();
+    while subject
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("re: "))
+    {
+        subject = &subject[4..];
+    }
+    format!(">{subject}")
+}
+
 fn thread_heading(
     letter: char,
     marked: bool,
@@ -175,7 +192,7 @@ fn thread_heading(
     unresolved: &str,
 ) -> String {
     format!(
-        "{}{} {:<18} {:>3}  >{}{}",
+        "{}{} {:<18} {:>3}  {}{}",
         letter,
         if marked && letter != ' ' { "+" } else { " " },
         truncate_thread_author(author),
@@ -326,12 +343,6 @@ pub(crate) fn render_thread_list(
         let row = &threads.rows[entry.index];
         let letter = assigned_thread_letter(&page, threads, entry.index).unwrap_or(' ');
         let marked = marked_threads.contains(&row.root_article_number);
-        let first_unread = row
-            .article_numbers
-            .iter()
-            .find(|number| !state.is_read(&row.group_name, **number))
-            .copied()
-            .or_else(|| row.article_numbers.first().copied());
         let author = entry
             .authors
             .first()
@@ -342,16 +353,7 @@ pub(crate) fn render_thread_list(
         } else {
             ""
         };
-        let lead = first_unread
-            .and_then(|number| {
-                state
-                    .groups
-                    .get(&row.group_name)
-                    .and_then(|group| group.articles.get(&number))
-            })
-            .and_then(|metadata| metadata.subject.as_deref())
-            .map(|subject| decode_header_value(b"Subject", subject).0)
-            .unwrap_or_else(|| row.subject.clone());
+        let lead = display_subject(&row.lead(state));
         let line = thread_heading(letter, marked, author, row.unread_count, &lead, unresolved);
         write_terminal_line(output, format_args!("{line}"), true, width, false)?;
         for author in entry.authors.iter().skip(1) {
@@ -552,6 +554,81 @@ mod tests {
         assert_eq!(&line[22..25], "999");
         assert!(line.starts_with("a  A Very Long Aut... 999"));
         assert!(!line.contains(" 1234 "));
+    }
+
+    #[test]
+    fn display_subject_replaces_leading_re_on_replies_only() {
+        let shown = |subject: &str, is_root| {
+            display_subject(&ThreadLead {
+                subject: subject.to_owned(),
+                is_root,
+            })
+        };
+        assert_eq!(shown("Re: topic", true), "Re: topic");
+        assert_eq!(shown("topic", true), "topic");
+        assert_eq!(shown("Re: topic", false), ">topic");
+        assert_eq!(shown("RE: re: Re: topic", false), ">topic");
+        assert_eq!(shown("topic", false), ">topic");
+        assert_eq!(shown("Re:topic", false), ">Re:topic");
+        assert_eq!(shown("Ready: topic", false), ">Ready: topic");
+        assert_eq!(shown("Re: topic Re: x", false), ">topic Re: x");
+        assert_eq!(shown("Re: ", false), ">");
+        assert_eq!(shown("R\u{e9}: caf\u{e9}", false), ">R\u{e9}: caf\u{e9}");
+    }
+
+    #[test]
+    fn thread_subject_gains_a_marker_once_the_root_is_read() {
+        let mut data = SessionState::default();
+        let article = |number, id: &str, parent, from: &str, subject: &str| {
+            let mut article = loaded_article(number, id, parent);
+            article.metadata.from = Some(from.as_bytes().to_vec());
+            article.metadata.subject = Some(subject.as_bytes().to_vec());
+            article
+        };
+        let articles = [
+            article(1, "root", None, "John Ames", "Early English Isekai"),
+            article(
+                2,
+                "reply",
+                Some("root"),
+                "bliss",
+                "Re: Early English Isekai",
+            ),
+            article(
+                3,
+                "reply-2",
+                Some("reply"),
+                "John Ames",
+                "Re: Early English Isekai",
+            ),
+        ];
+        data.load_articles("comp.test", articles).unwrap();
+        let render = |data: &SessionState| {
+            let threads = unread_threads(data);
+            let pages = thread_pages(&threads, data, 10);
+            let mut output = Vec::new();
+            render_thread_list(
+                &mut output,
+                &threads,
+                &BTreeSet::new(),
+                SelectorCursor::default(),
+                data,
+                &pages,
+                80,
+                10,
+            )
+            .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+
+        let rendered = render(&data);
+        assert!(rendered.contains("a  John Ames            3  Early English Isekai\r\n"));
+        assert!(!rendered.contains(">Early"));
+
+        data.mark_article_read("comp.test", 1).unwrap();
+        let rendered = render(&data);
+        assert!(rendered.contains("a  bliss                2  >Early English Isekai\r\n"));
+        assert!(!rendered.contains("Re:"));
     }
 
     #[test]

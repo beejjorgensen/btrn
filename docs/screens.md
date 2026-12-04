@@ -368,6 +368,30 @@ d  Tristan Wibberley   26  >Inversion-of-control and dependency-injection in C
 [[-- Select Threads (date order) -- All --  < > / Space: page  q: quit]]
 ```
 
+The subject is that of the thread's first unread article
+(`ThreadRow::lead`). If that article is the thread's root, the subject is shown
+exactly as in its header. Otherwise it is a reply: every leading `Re: `, in any
+letter case, is removed and a single `>` is put in front, so `Re: re: Foo`
+shows as `>Foo` and a reply subject without `Re: ` shows as `>Foo` too. An
+article whose parent is referenced but not loaded is a reply, not a root. A
+thread whose root is unread:
+
+```
+a  John Ames            3  Early English Isekai
+   bliss
+   John Ames
+```
+
+After the root is read, the reply's `Re: Early English Isekai` is shown as:
+
+```
+a  bliss                2  >Early English Isekai
+   John Ames
+```
+
+This applies only to the thread selector. The reply composition file and
+article view show the Subject header unchanged.
+
 The count after the newsgroup name is the number of unread articles in the
 listed threads; read articles loaded only for thread context are not counted.
 

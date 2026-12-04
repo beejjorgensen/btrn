@@ -114,7 +114,11 @@ newsrc read ranges. It provides one row per thread with a decoded display
 subject, article numbers, unread count, newest parsed date, and unresolved-parent
 diagnostic. Rows are ordered by newest date first, then newest server article
 number and root article number for deterministic fallback
-(`ThreadList::from_session`). It holds no selection; the thread selector
+(`ThreadList::from_session`). `ThreadRow::lead` gives a row's lead article
+as a `ThreadLead`: the decoded subject of its first unread article (or its
+first article when all are read), and whether that article is the thread's
+root, meaning it has neither a loaded parent nor an unresolved parent
+reference. It holds no selection; the thread selector
 keeps its own cursor and marks. This view model does not perform terminal
 rendering or network I/O.
 
