@@ -33,7 +33,9 @@ use std::io::{self, Write};
 pub enum ReaderOperation {
     /// `Esc`: close the article, or on the thread selector quit the app.
     Quit,
-    /// `q`: leave the reading run and show the newsgroup selector.
+    /// `q`: at an article's `--MORE--` prompt, go to its end-of-article
+    /// prompt; elsewhere leave the reading run and show the newsgroup
+    /// selector.
     ReturnToGroupSelector,
     /// `N` on the thread selector: read the next group in the reading run.
     NextGroup,
@@ -824,6 +826,25 @@ impl ReaderState {
         ))
     }
 
+    /// `q`: at an article's `--MORE--` prompt, moves to its last page, where
+    /// the end-of-article prompt is shown, and returns `None`. At the
+    /// end-of-article prompt or on the thread selector it returns the exit
+    /// to the newsgroup selector. Read state is unchanged either way.
+    fn quit_to_article_end_or_group_selector(
+        &mut self,
+        state: &SessionState,
+        width: u16,
+        height: u16,
+    ) -> Option<ReaderExit> {
+        match self.current_prompt(state, width, height) {
+            Some((_, false)) => {
+                self.show_last_article_page();
+                None
+            }
+            _ => Some(ReaderExit::GroupSelector),
+        }
+    }
+
     /// `u` in the article view: unsubscribes from the group, leaving its read
     /// state as it is, and leaves the group as `N` does.
     fn unsubscribe(&self, state: &mut SessionState) -> Result<ReaderExit, ReaderStateError> {
@@ -1088,7 +1109,13 @@ pub(crate) fn run_interactive_in_session(
                     return Ok(ReaderExit::QuitApplication);
                 }
             }
-            ReaderOperation::ReturnToGroupSelector => return Ok(ReaderExit::GroupSelector),
+            ReaderOperation::ReturnToGroupSelector => {
+                let (width, height) = terminal::size()?;
+                match reader_state.quit_to_article_end_or_group_selector(state, width, height) {
+                    Some(exit) => return Ok(exit),
+                    None => redraw = true,
+                }
+            }
             ReaderOperation::NextGroup => return Ok(ReaderExit::NextGroup),
             ReaderOperation::PreviousGroup => return Ok(ReaderExit::PreviousGroup),
             ReaderOperation::Select(command) => {
@@ -1785,7 +1812,8 @@ mod tests {
             operation_for_key(ReaderScreen::Article, key(KeyCode::Esc)),
             ReaderOperation::Quit
         );
-        // `q` leaves for the newsgroup selector instead.
+        // `q` goes to the end-of-article prompt or the newsgroup selector
+        // instead (see `q_at_more_prompt_goes_to_the_end_of_article_prompt`).
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Char('q'))),
             ReaderOperation::ReturnToGroupSelector
@@ -1840,6 +1868,60 @@ mod tests {
         // A short screen, so the article has several pages.
         assert!(!is_last_page(&layout, 0, 4));
         assert!(is_last_page(&layout, reader.article_page, 4));
+    }
+
+    #[test]
+    fn q_at_more_prompt_goes_to_the_end_of_article_prompt() {
+        let data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a\nb\nc"));
+        let newsrc = data.newsrc.serialize();
+        // A short screen, so the article has several pages; page 0 shows
+        // `--MORE--`.
+        let (width, height) = (80, 4);
+        assert!(!reader.current_prompt(&data, width, height).unwrap().1);
+
+        assert_eq!(
+            reader.quit_to_article_end_or_group_selector(&data, width, height),
+            None
+        );
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.selected_article_number(), Some(10));
+        let (prompt, at_end) = reader.current_prompt(&data, width, height).unwrap();
+        assert!(at_end);
+        assert!(prompt.starts_with("End of art 10"), "{prompt}");
+        assert_eq!(data.newsrc.serialize(), newsrc);
+
+        // At the end-of-article prompt, `q` leaves for the newsgroup
+        // selector without changing the article view.
+        assert_eq!(
+            reader.quit_to_article_end_or_group_selector(&data, width, height),
+            Some(ReaderExit::GroupSelector)
+        );
+        assert_eq!(reader.selected_article_number(), Some(10));
+        assert_eq!(data.newsrc.serialize(), newsrc);
+    }
+
+    #[test]
+    fn q_leaves_from_a_one_page_article_and_the_thread_selector() {
+        let data = thread_session();
+        let mut reader = reader_for(&data);
+        // The thread selector.
+        assert_eq!(
+            reader.quit_to_article_end_or_group_selector(&data, 80, 24),
+            Some(ReaderExit::GroupSelector)
+        );
+        // A one-page article shows only the end-of-article prompt.
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a"));
+        assert!(reader.current_prompt(&data, 80, 24).unwrap().1);
+        assert_eq!(
+            reader.quit_to_article_end_or_group_selector(&data, 80, 24),
+            Some(ReaderExit::GroupSelector)
+        );
     }
 
     #[test]

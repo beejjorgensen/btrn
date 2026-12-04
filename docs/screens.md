@@ -442,7 +442,8 @@ Space or Return on the newsgroup selector starts a reading run over the
 groups chosen there (the marked groups, or every group shown when none are
 marked), in display order. That list is fixed for the whole run: `N` and `P`
 move through it even to groups already read and no longer marked, and they
-do not wrap. The run ends at `q`, or when `N` or `P` would move past either
+do not wrap. The run ends at `q` (except at an article's `--MORE--` prompt,
+where `q` goes to the end-of-article prompt), or when `N` or `P` would move past either
 end; the newsgroup selector is then shown. A group unsubscribed with `u`
 during the run stays in it, and `P` can still reach it. Opened with `--interactive
 --group`, there is no run and every way out of the group exits the program
@@ -588,8 +589,9 @@ Keys:
   the reading run, returning to the thread selector after the last one
 * `n`: skip to the next unread article
 * `p`: go back to the previous unread article in the current thread
-* `q`: end the reading run and return to the newsgroup selector, at the
-  `--MORE--` prompt or the end-of-article prompt
+* `q`: at the `--MORE--` prompt, skip to the article's last page and its
+  end-of-article prompt, without changing read state; at the end-of-article
+  prompt, end the reading run and return to the newsgroup selector
 * Backspace or `Esc`: return to the thread selector; after `_`, cancel the
   `_` instead
 * `_t`: return to the thread selector, as Backspace does. The keys are shown
