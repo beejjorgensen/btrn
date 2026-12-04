@@ -460,7 +460,8 @@ Keys:
 * `c`: [catch up](#catching-up--implemented) on the newsgroup, from any page
 * `J`: junk the marked threads: mark every loaded article in them read and
   redraw the selector without them, on the same page or the last remaining
-  one (`No threads` when none remain). With no threads marked, do nothing.
+  one. When none remain, [leave the group](#finishing-a-group--implemented). With no
+  threads marked, do nothing.
 
 Space or Return on the newsgroup selector starts a reading run over the
 groups chosen there (the marked groups, or every group shown when none are
@@ -472,6 +473,20 @@ end; the newsgroup selector is then shown. A group unsubscribed with `u`
 during the run stays in it, and `P` can still reach it. Opened with `--interactive
 --group`, there is no run and every way out of the group exits the program
 after saving newsrc.
+
+### Finishing a Group — Implemented
+
+When Space or `n` past the last unread article, `J` or `,` in the article
+view, `J` on the thread selector, or skipping an article the server no longer
+has leaves no loaded thread with unread articles, the reader leaves the
+group as `y` at the [catch-up question](#catching-up--implemented) does:
+it reads the next group in the reading run, or, after the last one, shows the
+newsgroup selector again. When other threads in the group are still unread
+(for example, only some threads were marked), the reader returns to the
+thread selector instead. Backspace, `Esc`, and `_t` always return to the
+thread selector, and a group entered with no unread threads shows `No
+threads`. `ReaderState::exit_if_group_read` in `src/terminal/reader.rs` makes
+this check.
 
 The newsgroup name at the top and the entire `Select Threads` prompt line are
 rendered in inverse colors. Article rows without a letter start in the
@@ -604,13 +619,15 @@ If the server reports that the article about to be shown no longer exists
 loaded), the reader must not exit. It marks the article read, since it can
 never be shown, unloads it (see [model.md](./model.md)), and shows the first
 unread article left in the current thread, else the next thread in the
-reading run, else returns to the thread selector. When an article is shown, its prompt is followed by
+reading run, else returns to the thread selector, or
+[leaves the group](#finishing-a-group--implemented) when no unread threads remain. When an article is shown, its prompt is followed by
 `Skipped an article the server no longer has.` until the next redraw.
 
 Keys:
 
 * Space: show the next page; on the last page, show the next unread article in
-  the reading run, returning to the thread selector after the last one
+  the reading run, returning to the thread selector after the last one, or
+  [leaving the group](#finishing-a-group--implemented) when no unread threads remain
 * `n`: skip to the next unread article
 * `p`: go back to the previous unread article in the current thread
 * `q`: at the `--MORE--` prompt, skip to the article's last page and its
@@ -655,13 +672,15 @@ Keys:
 * `J`: junk the current thread, at the `--MORE--` prompt or the
   end-of-article prompt: mark every loaded article in it read, then show the
   next thread in the reading run, or return to the thread selector, without
-  the junked thread, after the last one
+  the junked thread, after the last one; or
+  [leave the group](#finishing-a-group--implemented) when no unread threads remain
 * `,`: catch up the subtree, at the `--MORE--` prompt or the end-of-article
   prompt: mark the current article and every loaded reply below it read, then
   show the next unread article after it in the thread, in `n`'s order and
   without wrapping. With none, show the first unread article of the next
   thread in the reading run that has one, skipping fully read threads, or
-  return to the thread selector. Unlike `J` it leaves the rest of the thread
+  return to the thread selector, or [leave the group](#finishing-a-group--implemented)
+  when no unread threads remain. Unlike `J` it leaves the rest of the thread
   unread, and unlike `n` it marks articles read and skips fully read threads.
 * `u`: unsubscribe from the newsgroup, at the `--MORE--` prompt or the
   end-of-article prompt, without asking: mark it `!` in newsrc (see

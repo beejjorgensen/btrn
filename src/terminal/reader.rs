@@ -201,7 +201,9 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
 pub(crate) enum ReaderExit {
     /// `q`: end the reading run.
     GroupSelector,
-    /// `N`, `y` at the catch-up question, or `u` in the article view.
+    /// `N`, `y` at the catch-up question, `u` in the article view, or the
+    /// group's last unread articles read, junked, caught up, or skipped
+    /// (see `ReaderState::exit_if_group_read`).
     NextGroup,
     /// `P`.
     PreviousGroup,
@@ -925,6 +927,17 @@ impl ReaderState {
         Ok(true)
     }
 
+    /// After an advance that may have finished the group (Space or `n` past
+    /// the last unread article, `J`, `,`, or skipping an article the server
+    /// no longer has): the exit to the next group in the reading run, as `y`
+    /// at the catch-up question takes, when the thread selector would show
+    /// no threads with unread articles. Explicit returns to the thread
+    /// selector do not consult it.
+    pub(crate) fn exit_if_group_read(&self) -> Option<ReaderExit> {
+        (self.screen() == ReaderScreen::Threads && self.threads.rows.is_empty())
+            .then_some(ReaderExit::NextGroup)
+    }
+
     pub fn close_article(&mut self, state: &SessionState) {
         self.article_navigation = None;
         self.current_article = None;
@@ -1005,6 +1018,9 @@ pub(crate) fn run_interactive_in_session(
                                 reader_state
                                     .drop_unavailable_article(state, article_number)
                                     .map_err(ReaderError::State)?;
+                                if let Some(exit) = reader_state.exit_if_group_read() {
+                                    return Ok(exit);
+                                }
                                 // `redraw` is still set: show where the reader moved.
                                 continue;
                             }
@@ -1181,6 +1197,9 @@ pub(crate) fn run_interactive_in_session(
                     reader_state
                         .advance_article(state)
                         .map_err(ReaderError::State)?;
+                    if let Some(exit) = reader_state.exit_if_group_read() {
+                        return Ok(exit);
+                    }
                 }
                 redraw = true;
             }
@@ -1188,6 +1207,9 @@ pub(crate) fn run_interactive_in_session(
                 reader_state
                     .advance_article(state)
                     .map_err(ReaderError::State)?;
+                if let Some(exit) = reader_state.exit_if_group_read() {
+                    return Ok(exit);
+                }
                 redraw = true;
             }
             ReaderOperation::PreviousUnreadArticle => {
@@ -1252,11 +1274,19 @@ pub(crate) fn run_interactive_in_session(
                         .junk_marked_threads(state)
                         .map_err(ReaderError::State)?
                 };
+                if redraw {
+                    if let Some(exit) = reader_state.exit_if_group_read() {
+                        return Ok(exit);
+                    }
+                }
             }
             ReaderOperation::CatchUpSubtree => {
                 reader_state
                     .catch_up_subtree(state)
                     .map_err(ReaderError::State)?;
+                if let Some(exit) = reader_state.exit_if_group_read() {
+                    return Ok(exit);
+                }
                 redraw = true;
             }
             ReaderOperation::CatchUp => {
@@ -2491,6 +2521,7 @@ mod tests {
         reader.drop_unavailable_article(&mut state, 1).unwrap();
         assert_eq!(reader.screen(), ReaderScreen::Threads);
         assert_eq!(reader.notice, None);
+        assert_eq!(reader.exit_if_group_read(), None, "thread 2 is unread");
         let roots = reader
             .threads
             .rows
@@ -2499,6 +2530,102 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(roots, [2]);
     }
+
+    /// Opens the reader on every thread, or only `marked` when given, as
+    /// Space or Return on the thread selector does.
+    fn reading(state: &SessionState, marked: &[u64]) -> ReaderState {
+        let mut reader = reader_for(state);
+        reader.marked_threads.extend(marked);
+        reader.start_reading(state).unwrap();
+        reader
+    }
+
+    #[test]
+    fn advancing_past_the_groups_last_unread_article_leaves_the_group() {
+        let mut data = session_with_threads(2);
+        let mut reader = reading(&data, &[]);
+        for _ in 0..2 {
+            assert_eq!(reader.screen(), ReaderScreen::Article);
+            assert_eq!(reader.exit_if_group_read(), None);
+            let number = reader.selected_article_number().unwrap();
+            // Presented, so read.
+            data.mark_article_read("comp.test", number).unwrap();
+            reader.advance_article(&data).unwrap();
+        }
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+    }
+
+    #[test]
+    fn finishing_the_marked_threads_with_others_unread_returns_to_the_selector() {
+        let mut data = session_with_threads(2);
+        let mut reader = reading(&data, &[1]);
+        data.mark_article_read("comp.test", 1).unwrap();
+        reader.advance_article(&data).unwrap();
+        assert_eq!(reader.screen(), ReaderScreen::Threads);
+        let roots: Vec<u64> = reader
+            .threads
+            .rows
+            .iter()
+            .map(|row| row.root_article_number)
+            .collect();
+        assert_eq!(roots, [2]);
+        assert_eq!(reader.exit_if_group_read(), None);
+    }
+
+    #[test]
+    fn junking_or_catching_up_the_last_unread_thread_leaves_the_group() {
+        type Finish = fn(&mut ReaderState, &mut SessionState) -> Result<(), ReaderStateError>;
+        let finishes: [(&str, Finish); 2] = [
+            ("J", ReaderState::junk_current_thread),
+            (",", ReaderState::catch_up_subtree),
+        ];
+        for (key, finish) in finishes {
+            let mut data = session_with_threads(2);
+            let mut reader = reading(&data, &[1]);
+            finish(&mut reader, &mut data).unwrap();
+            assert_eq!(
+                reader.exit_if_group_read(),
+                None,
+                "{key}: thread 2 is unread"
+            );
+
+            let mut reader = reading(&data, &[]);
+            assert_eq!(
+                reader.selected_article_number(),
+                Some(2),
+                "{key}: the only unread"
+            );
+            finish(&mut reader, &mut data).unwrap();
+            assert_eq!(
+                reader.exit_if_group_read(),
+                Some(ReaderExit::NextGroup),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_last_unread_article_leaves_the_group() {
+        let mut data = session_with_threads(1);
+        let mut reader = reading(&data, &[]);
+        reader.drop_unavailable_article(&mut data, 1).unwrap();
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+    }
+
+    #[test]
+    fn junking_every_remaining_thread_on_the_selector_leaves_the_group() {
+        let mut data = session_with_threads(2);
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(1);
+        assert!(reader.junk_marked_threads(&mut data).unwrap());
+        assert_eq!(reader.exit_if_group_read(), None, "thread 2 is unread");
+
+        reader.marked_threads.insert(2);
+        assert!(reader.junk_marked_threads(&mut data).unwrap());
+        assert_eq!(reader.exit_if_group_read(), Some(ReaderExit::NextGroup));
+    }
+
     /// The reader on each screen `c` works from: the thread selector on its
     /// second page with a mark, and the article at its MORE prompt and its
     /// end-of-article prompt.
