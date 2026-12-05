@@ -78,7 +78,7 @@ pub fn build_hierarchy(
         return Err(StateError::ThreadNotLoaded);
     }
     let root = tree.top(&ThreadRef::Article(root));
-    let subjects = subject_indexes(tree, &root, |number| {
+    let subjects = subject_indexes(tree, &tree.walk_articles(&root), |number| {
         group_state
             .articles
             .get(&number)
@@ -97,16 +97,17 @@ pub fn build_hierarchy(
     }))
 }
 
-/// Numbers distinct normalized subjects from 1 in thread order. An article
-/// without a subject shares its loaded parent's number.
-fn subject_indexes(
+/// Numbers distinct normalized subjects from 1 in the order of `articles`,
+/// a thread's articles in walk order. An article without a subject shares
+/// its loaded parent's number.
+pub(super) fn subject_indexes(
     tree: &ThreadTree,
-    root: &ThreadRef,
+    articles: &[u64],
     subject: impl Fn(u64) -> Option<String>,
 ) -> HashMap<u64, usize> {
     let mut numbers: Vec<String> = Vec::new();
     let mut indexes = HashMap::new();
-    for number in tree.walk_articles(root) {
+    for &number in articles {
         let index = match subject(number) {
             Some(subject) => {
                 let normalized = normalize_subject(&subject);

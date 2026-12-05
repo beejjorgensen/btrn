@@ -353,7 +353,8 @@ group does not appear until the server lists it with articles.
 ## Thread Selector — Implemented
 
 The thread selector is shown for one newsgroup. Each visible thread has a
-letter, an unread/article count, a subject, and its article rows:
+letter and one row per unread article. The first row of each subject group
+also shows the group's unread count and subject:
 
 ```
 comp.lang.c          38 articles
@@ -391,8 +392,34 @@ d  Tristan Wibberley   26  >Inversion-of-control and dependency-injection in C
 [[-- Select Threads (date order) -- All --  < > / Space: page  q: quit]]
 ```
 
-The subject is that of the thread's first unread article
-(`ThreadRow::lead`). If that article is the thread's root, the subject is shown
+A thread's unread articles are grouped by subject
+(`ThreadRow::subject_groups`). Subjects are compared as in the
+[thread hierarchy](#thread-hierarchy--implemented): leading `Re:` prefixes
+are stripped, and an article without a subject joins its parent's group. A
+subject that returns later in the thread joins its earlier group. Groups are
+ordered by their lowest unread server article number, so earlier subjects come
+first; within a group, articles keep thread walk order. Each group starts with
+a subject row: its first unread article's author, the group's unread count,
+and its subject. Only the thread's first row has the letter, the `+` mark,
+and the ` (?)` unresolved-parent marker. A later subject row leaves the
+letter column blank but keeps the same columns:
+
+```
+a  fir                  5  is wraper on realloc good idea? maybe more wrappers?
+   Ross Finlayson
+   Tristan Wibberley
+   fir
+   Ross Finlayson
+   Lawrence D'Oliv...   6  >is a wrapper on memory-allocation calls a good idea?
+   Bonita Montero
+   Andrey Tarasevich
+   Dan Cross
+   fir
+   Lawrence D'Oliveiro
+```
+
+A subject row's subject is that of the group's first unread article. If that
+article is the thread's root, the subject is shown
 exactly as in its header. Otherwise it is a reply: every leading `Re: `, in any
 letter case, is removed and a single `>` is put in front, so `Re: re: Foo`
 shows as `>Foo` and a reply subject without `Re: ` shows as `>Foo` too. An
@@ -432,8 +459,8 @@ be pinned to the bottom of the screen when there is unused space below it.
 When the list fills the available space, the prompt is on the second-to-last
 row, above the [status line](#selector-status-line--implemented).
 
-The thread article count should be at column 23-25 (inclusive, 1-based),
-right justified.
+Each subject row's unread count should be at column 23-25 (inclusive,
+1-based), right justified.
 
 * If the username would encroach on this, truncate the username with
   elipses leaving a space before the thread article count.
@@ -456,7 +483,7 @@ When a thread would overflow the remaining space, it starts on the next page.
 If a single thread is too long to fit on an otherwise empty page, it may be
 shown on the current page when at least two lines remain, truncated with
 `   ... etc. [X lines total]`, where `X` is the number of unread article lines
-omitted.
+omitted, including any subject rows.
 
 Keys:
 

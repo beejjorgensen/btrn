@@ -1,5 +1,5 @@
 //! The thread selector: pages of threads with unread articles, each with a
-//! selection letter, its unread authors, and its lead subject.
+//! selection letter and its unread authors under one line per subject.
 
 use crate::decoder::decode_header_value;
 use crate::state::selector_cursor::SelectorCursor;
@@ -12,11 +12,43 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 
+/// One screen line of a thread entry, for one unread article.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThreadLine {
+    /// The first article of a subject group, with the group's unread count
+    /// and displayed subject.
+    Subject {
+        author: String,
+        unread_count: usize,
+        subject: String,
+    },
+    /// A later article in the group above it.
+    Author(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ThreadEntry {
     pub(crate) index: usize,
-    pub(crate) authors: Vec<String>,
-    omitted_authors: usize,
+    pub(crate) lines: Vec<ThreadLine>,
+    omitted_lines: usize,
+}
+
+impl ThreadEntry {
+    /// The screen lines the entry takes, including any `... etc.` line.
+    fn line_count(&self) -> usize {
+        self.lines.len().max(1) + usize::from(self.omitted_lines > 0)
+    }
+
+    /// The author of every line, in screen order.
+    #[cfg(test)]
+    pub(crate) fn authors(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .map(|line| match line {
+                ThreadLine::Subject { author, .. } | ThreadLine::Author(author) => author.as_str(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -47,8 +79,8 @@ pub(crate) fn thread_pages(
             page = ThreadPage::default();
             used = 0;
         }
-        let authors = thread_authors(row, state);
-        let entry_lines = authors.len().max(1);
+        let lines = thread_lines(row, state);
+        let entry_lines = lines.len().max(1);
         if used > 0 && used + entry_lines > capacity {
             page.end_index = index;
             pages.push(page);
@@ -57,18 +89,18 @@ pub(crate) fn thread_pages(
         }
 
         if entry_lines > capacity {
-            let visible_authors = capacity
+            let visible_lines = 1 + capacity
                 .saturating_sub(2)
-                .min(authors.len().saturating_sub(1));
-            let omitted_authors = if capacity >= 2 {
-                authors.len().saturating_sub(1 + visible_authors)
+                .min(lines.len().saturating_sub(1));
+            let omitted_lines = if capacity >= 2 {
+                lines.len().saturating_sub(visible_lines)
             } else {
                 0
             };
             page.entries.push(ThreadEntry {
                 index,
-                authors: authors.into_iter().take(1 + visible_authors).collect(),
-                omitted_authors,
+                lines: lines.into_iter().take(visible_lines).collect(),
+                omitted_lines,
             });
             page.end_index = index + 1;
             pages.push(page);
@@ -77,8 +109,8 @@ pub(crate) fn thread_pages(
         } else {
             page.entries.push(ThreadEntry {
                 index,
-                authors,
-                omitted_authors: 0,
+                lines,
+                omitted_lines: 0,
             });
             used += entry_lines;
             page.end_index = index + 1;
@@ -90,27 +122,32 @@ pub(crate) fn thread_pages(
     pages
 }
 
-fn thread_authors(row: &ThreadRow, state: &SessionState) -> Vec<String> {
-    let mut article_numbers = row.article_numbers.clone();
-    if let Some(first_unread) = article_numbers
-        .iter()
-        .position(|number| !state.is_read(&row.group_name, *number))
-    {
-        article_numbers.rotate_left(first_unread);
+/// A thread's lines: for each subject group, a subject line led by its
+/// first article's author, then one author line per later article.
+fn thread_lines(row: &ThreadRow, state: &SessionState) -> Vec<ThreadLine> {
+    let author = |number: u64| {
+        state
+            .groups
+            .get(&row.group_name)
+            .and_then(|group| group.articles.get(&number))
+            .and_then(|metadata| metadata.from.as_deref())
+            .map(thread_author_name)
+            .unwrap_or_else(|| "(unknown author)".to_owned())
+    };
+    let mut lines = Vec::new();
+    for group in row.subject_groups(state) {
+        let mut numbers = group.article_numbers.iter().copied();
+        let Some(first) = numbers.next() else {
+            continue;
+        };
+        lines.push(ThreadLine::Subject {
+            author: author(first),
+            unread_count: group.article_numbers.len(),
+            subject: display_subject(&group.lead),
+        });
+        lines.extend(numbers.map(|number| ThreadLine::Author(author(number))));
     }
-    article_numbers
-        .iter()
-        .filter(|number| !state.is_read(&row.group_name, **number))
-        .map(|number| {
-            state
-                .groups
-                .get(&row.group_name)
-                .and_then(|group| group.articles.get(number))
-                .and_then(|metadata| metadata.from.as_deref())
-                .map(thread_author_name)
-                .unwrap_or_else(|| "(unknown author)".to_owned())
-        })
-        .collect()
+    lines
 }
 
 fn thread_author_name(value: &[u8]) -> String {
@@ -250,10 +287,7 @@ pub(crate) fn thread_prompt_row(threads: &ThreadList, page: &ThreadPage, height:
     let list_lines = if threads.rows.is_empty() {
         1
     } else {
-        page.entries
-            .iter()
-            .map(|entry| entry.authors.len().max(1) + usize::from(entry.omitted_authors > 0))
-            .sum()
+        page.entries.iter().map(ThreadEntry::line_count).sum()
     };
     let row = 3usize
         .saturating_add(list_lines)
@@ -267,9 +301,7 @@ pub(crate) fn page_thread_row_y(page: &ThreadPage, row_index: usize) -> Option<u
         if entry.index == row_index {
             return u16::try_from(y).ok();
         }
-        y = y
-            .checked_add(1 + entry.authors.len().saturating_sub(1))?
-            .checked_add(usize::from(entry.omitted_authors > 0))?;
+        y = y.checked_add(entry.line_count())?;
     }
     None
 }
@@ -283,7 +315,6 @@ pub(crate) fn render_thread_list(
     threads: &ThreadList,
     marked_threads: &BTreeSet<u64>,
     cursor: SelectorCursor,
-    state: &SessionState,
     pages: &[ThreadPage],
     status: &str,
     width: u16,
@@ -344,26 +375,33 @@ pub(crate) fn render_thread_list(
         let row = &threads.rows[entry.index];
         let letter = assigned_thread_letter(&page, threads, entry.index).unwrap_or(' ');
         let marked = marked_threads.contains(&row.root_article_number);
-        let author = entry
-            .authors
-            .first()
-            .map(String::as_str)
-            .unwrap_or("(unknown author)");
         let unresolved = if row.has_unresolved_parent {
             " (?)"
         } else {
             ""
         };
-        let lead = display_subject(&row.lead(state));
-        let line = thread_heading(letter, marked, author, row.unread_count, &lead, unresolved);
-        write_terminal_line(output, format_args!("{line}"), true, width, false)?;
-        for author in entry.authors.iter().skip(1) {
-            write_terminal_line(output, format_args!("   {author}"), true, width, false)?;
+        for (position, line) in entry.lines.iter().enumerate() {
+            let text = match line {
+                ThreadLine::Subject {
+                    author,
+                    unread_count,
+                    subject,
+                } if position == 0 => {
+                    thread_heading(letter, marked, author, *unread_count, subject, unresolved)
+                }
+                ThreadLine::Subject {
+                    author,
+                    unread_count,
+                    subject,
+                } => thread_heading(' ', false, author, *unread_count, subject, ""),
+                ThreadLine::Author(author) => format!("   {author}"),
+            };
+            write_terminal_line(output, format_args!("{text}"), true, width, false)?;
         }
-        if entry.omitted_authors > 0 {
+        if entry.omitted_lines > 0 {
             write_terminal_line(
                 output,
-                format_args!("   ... etc. [{} lines total]", entry.omitted_authors),
+                format_args!("   ... etc. [{} lines total]", entry.omitted_lines),
                 true,
                 width,
                 false,
@@ -406,6 +444,8 @@ mod tests {
     use crate::model::article::{ArticleMetadata, MessageId};
     use crate::state::LoadedArticle;
 
+    /// A root has the subject `subject-{id}`; a reply has no Subject, so it
+    /// stays in its parent's subject group.
     fn loaded_article(number: u64, id: &str, parent: Option<&str>) -> LoadedArticle {
         LoadedArticle {
             article_number: number,
@@ -416,7 +456,9 @@ mod tests {
                     .unwrap_or_default(),
                 in_reply_to: None,
                 from: Some(format!("author-{id}").into_bytes()),
-                subject: Some(format!("subject-{id}").into_bytes()),
+                subject: parent
+                    .is_none()
+                    .then(|| format!("subject-{id}").into_bytes()),
                 date: None,
                 issues: Vec::new(),
             },
@@ -482,7 +524,6 @@ mod tests {
                 &threads,
                 &BTreeSet::new(),
                 cursor,
-                &data,
                 &pages,
                 "",
                 80,
@@ -518,7 +559,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "",
             80,
@@ -616,7 +656,6 @@ mod tests {
                 &threads,
                 &BTreeSet::new(),
                 SelectorCursor::default(),
-                data,
                 &pages,
                 "",
                 80,
@@ -634,6 +673,98 @@ mod tests {
         let rendered = render(&data);
         assert!(rendered.contains("a  bliss                2  >Early English Isekai\r\n"));
         assert!(!rendered.contains("Re:"));
+    }
+
+    /// A thread whose subject changes at article 14: `topic` from `ann`
+    /// (11-13, with 16 replying to 11 later), then `new topic` from `cat`
+    /// (14-15). It is newer than the one-article thread 1.
+    fn session_with_changed_subject() -> SessionState {
+        let article = |number, id: &str, parent, from: &str, subject: &str| {
+            let mut article = loaded_article(number, id, parent);
+            article.metadata.from = Some(from.as_bytes().to_vec());
+            article.metadata.subject = Some(subject.as_bytes().to_vec());
+            article
+        };
+        let mut data = SessionState::default();
+        data.load_articles(
+            "comp.test",
+            [
+                article(11, "a", None, "ann", "topic"),
+                article(12, "b", Some("a"), "bob", "Re: topic"),
+                article(13, "c", Some("b"), "ann", "Re: topic"),
+                article(14, "d", Some("c"), "cat", "new topic"),
+                article(15, "e", Some("d"), "dan", "Re: new topic"),
+                article(16, "f", Some("a"), "eve", "Re: topic"),
+                article(1, "other", None, "zed", "unrelated"),
+            ],
+        )
+        .unwrap();
+        data
+    }
+
+    fn render_page(data: &SessionState, height: u16) -> (ThreadList, Vec<ThreadPage>, String) {
+        let threads = unread_threads(data);
+        let pages = thread_pages(&threads, data, height);
+        let mut output = Vec::new();
+        render_thread_list(
+            &mut output,
+            &threads,
+            &BTreeSet::new(),
+            SelectorCursor::default(),
+            &pages,
+            "",
+            80,
+            height,
+        )
+        .unwrap();
+        (threads, pages, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn a_changed_subject_starts_an_unlettered_subject_line_with_its_own_count() {
+        let (threads, pages, rendered) = render_page(&session_with_changed_subject(), 20);
+        let expected = [
+            "a  ann                  4  topic",
+            "   bob",
+            "   ann",
+            "   eve",
+            "   cat                  2  >new topic",
+            "   dan",
+            "b  zed                  1  unrelated",
+        ]
+        .join("\r\n");
+        assert!(rendered.contains(&expected), "{rendered:?}");
+        assert_eq!(page_thread_row_y(&pages[0], 1), Some(8));
+        assert_eq!(thread_prompt_row(&threads, &pages[0], 20), 10);
+    }
+
+    #[test]
+    fn a_subject_group_follows_the_reading_of_its_lead() {
+        let mut data = session_with_changed_subject();
+        for number in [11, 12, 13, 16] {
+            data.mark_article_read("comp.test", number).unwrap();
+        }
+        let (_, _, rendered) = render_page(&data, 20);
+        assert!(rendered.contains("a  cat                  2  >new topic\r\n   dan\r\n"));
+        assert!(!rendered.contains("  topic"));
+    }
+
+    #[test]
+    fn truncating_a_long_thread_counts_omitted_subject_lines() {
+        let mut data = session_with_changed_subject();
+        let mut reply = loaded_article(17, "g", Some("e"));
+        reply.metadata.from = Some(b"fay".to_vec());
+        data.load_articles("comp.test", [reply]).unwrap();
+        // Capacity 6: five article lines and the etc. line, cutting the
+        // second subject group after its subject line.
+        let (_, pages, rendered) = render_page(&data, 11);
+        assert_eq!(
+            pages[0].entries[0].authors(),
+            ["ann", "bob", "ann", "eve", "cat"]
+        );
+        assert!(rendered
+            .contains("   cat                  3  >new topic\r\n   ... etc. [2 lines total]\r\n"));
+        assert!(!rendered.contains("dan"));
     }
 
     #[test]
@@ -655,7 +786,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "",
             80,
@@ -682,7 +812,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "",
             80,
@@ -712,7 +841,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "New articles\u{7}",
             80,
@@ -802,7 +930,7 @@ mod tests {
         let pages = thread_pages(&threads, &data, 8);
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].entries[0].index, 0);
-        assert_eq!(pages[0].entries[0].omitted_authors, 2);
+        assert_eq!(pages[0].entries[0].omitted_lines, 2);
         assert_eq!(pages[1].entries[0].index, 1);
 
         let mut output = Vec::new();
@@ -811,7 +939,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "",
             80,
@@ -845,7 +972,7 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].entries.len(), 1);
         assert_eq!(pages[0].entries[0].index, 0);
-        assert_eq!(pages[0].entries[0].omitted_authors, 0);
+        assert_eq!(pages[0].entries[0].omitted_lines, 0);
         assert_eq!(pages[1].entries[0].index, 1);
     }
 
@@ -862,7 +989,6 @@ mod tests {
             &threads,
             &BTreeSet::new(),
             SelectorCursor::default(),
-            &data,
             &pages,
             "",
             80,

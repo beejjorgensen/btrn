@@ -1021,7 +1021,6 @@ pub(crate) fn run_interactive_in_session(
                         &reader_state.threads,
                         &reader_state.marked_threads,
                         reader_state.thread_cursor,
-                        state,
                         &pages,
                         reader_state.status.text(),
                         width,
@@ -2111,7 +2110,6 @@ mod tests {
             &reader.threads,
             &reader.marked_threads,
             reader.thread_cursor,
-            &data,
             &pages,
             "",
             80,
@@ -2216,7 +2214,7 @@ mod tests {
         let pages = thread_pages(&reader.threads, &data, 10);
 
         assert_eq!(
-            pages[0].entries[0].authors,
+            pages[0].entries[0].authors(),
             ["author-root", "author-unread-reply"]
         );
         reader.start_reading(&data).unwrap();
@@ -3211,7 +3209,6 @@ mod tests {
             &reader.threads,
             &reader.marked_threads,
             reader.thread_cursor,
-            &data,
             &pages,
             "",
             80,

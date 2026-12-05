@@ -1,3 +1,4 @@
+use super::thread_hierarchy::subject_indexes;
 use super::{GroupState, SessionState, StateError};
 use crate::decoder::{decode_header_value, DecodeIssue};
 use crate::model::article::ArticleMetadata;
@@ -18,8 +19,8 @@ pub struct ThreadRow {
     pub decode_issues: Vec<DecodeIssue>,
 }
 
-/// The article a thread selector row leads with: its first unread article,
-/// or its first article when every article is read.
+/// The article a thread selector subject line leads with: the first unread
+/// article of its subject group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadLead {
     /// The decoded Subject header, or the row's subject when the article
@@ -30,24 +31,62 @@ pub struct ThreadLead {
     pub is_root: bool,
 }
 
+/// A thread's unread articles that share one subject, compared after
+/// leading `Re:` prefixes are removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectGroup {
+    pub lead: ThreadLead,
+    /// The group's unread articles in thread walk order.
+    pub article_numbers: Vec<u64>,
+}
+
 impl ThreadRow {
-    pub fn lead(&self, state: &SessionState) -> ThreadLead {
-        let group = state.groups.get(&self.group_name);
-        let number = self
-            .article_numbers
-            .iter()
-            .find(|number| !state.is_read(&self.group_name, **number))
-            .or_else(|| self.article_numbers.first())
-            .copied();
-        let subject = number
-            .and_then(|number| group?.articles.get(&number))
-            .and_then(|metadata| metadata.subject.as_deref())
-            .map(|subject| decode_header_value(b"Subject", subject).0)
-            .unwrap_or_else(|| self.subject.clone());
-        let is_root = number
-            .and_then(|number| group?.threads.nodes.get(&number))
+    /// The row's unread articles grouped by subject, ordered by each
+    /// group's lowest article number. An article without a subject joins
+    /// its parent's group. A fully read row has no groups.
+    pub fn subject_groups(&self, state: &SessionState) -> Vec<SubjectGroup> {
+        let Some(group) = state.groups.get(&self.group_name) else {
+            return Vec::new();
+        };
+        let subject = |number: u64| {
+            group
+                .articles
+                .get(&number)
+                .and_then(|metadata| metadata.subject.as_deref())
+                .map(|subject| decode_header_value(b"Subject", subject).0)
+        };
+        let indexes = subject_indexes(&group.threads, &self.article_numbers, subject);
+        let mut buckets: Vec<(usize, Vec<u64>)> = Vec::new();
+        for &number in &self.article_numbers {
+            if state.is_read(&self.group_name, number) {
+                continue;
+            }
+            let index = indexes.get(&number).copied().unwrap_or(1);
+            match buckets.iter_mut().find(|(known, _)| *known == index) {
+                Some((_, numbers)) => numbers.push(number),
+                None => buckets.push((index, vec![number])),
+            }
+        }
+        buckets.sort_by_key(|(_, numbers)| numbers.iter().min().copied());
+        buckets
+            .into_iter()
+            .map(|(_, article_numbers)| SubjectGroup {
+                lead: self.lead_for(group, article_numbers[0], subject(article_numbers[0])),
+                article_numbers,
+            })
+            .collect()
+    }
+
+    fn lead_for(&self, group: &GroupState, number: u64, subject: Option<String>) -> ThreadLead {
+        let is_root = group
+            .threads
+            .nodes
+            .get(&number)
             .is_some_and(|node| node.parent.is_none() && node.unresolved_parent.is_none());
-        ThreadLead { subject, is_root }
+        ThreadLead {
+            subject: subject.unwrap_or_else(|| self.subject.clone()),
+            is_root,
+        }
     }
 }
 
@@ -267,70 +306,113 @@ mod tests {
         assert!(list.rows[0].has_unresolved_parent);
     }
 
+    fn article(number: u64, id: &str, parent: Option<&str>, subject: &str) -> LoadedArticle {
+        let references: Vec<&str> = parent.into_iter().collect();
+        let mut metadata = metadata(id, &references, subject, "invalid");
+        if subject.is_empty() {
+            metadata.subject = None;
+        }
+        LoadedArticle {
+            article_number: number,
+            metadata,
+        }
+    }
+
+    fn groups(state: &SessionState) -> Vec<(String, bool, Vec<u64>)> {
+        ThreadList::from_session(state, "comp.test").unwrap().rows[0]
+            .subject_groups(state)
+            .into_iter()
+            .map(|group| {
+                (
+                    group.lead.subject,
+                    group.lead.is_root,
+                    group.article_numbers,
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn lead_is_the_root_until_it_is_read_then_the_first_unread_reply() {
+    fn subject_groups_lead_with_the_root_until_it_is_read() {
         let mut state = SessionState::default();
         state
             .load_articles(
                 "comp.test",
                 [
-                    LoadedArticle {
-                        article_number: 1,
-                        metadata: metadata("root", &[], "topic", "invalid"),
-                    },
-                    LoadedArticle {
-                        article_number: 2,
-                        metadata: metadata(
-                            "reply",
-                            &["root"],
-                            "Re: =?UTF-8?Q?caf=C3=A9?=",
-                            "invalid",
-                        ),
-                    },
+                    article(1, "root", None, "topic"),
+                    article(2, "reply", Some("root"), "Re: =?UTF-8?Q?caf=C3=A9?="),
                 ],
             )
             .unwrap();
-        let row = |state: &SessionState| {
-            ThreadList::from_session(state, "comp.test")
-                .unwrap()
-                .rows
-                .remove(0)
-        };
 
         assert_eq!(
-            row(&state).lead(&state),
-            ThreadLead {
-                subject: "topic".to_owned(),
-                is_root: true,
-            }
+            groups(&state),
+            [
+                ("topic".to_owned(), true, vec![1]),
+                ("Re: caf\u{e9}".to_owned(), false, vec![2]),
+            ]
         );
         state.mark_article_read("comp.test", 1).unwrap();
         assert_eq!(
-            row(&state).lead(&state),
-            ThreadLead {
-                subject: "Re: caf\u{e9}".to_owned(),
-                is_root: false,
-            }
+            groups(&state),
+            [("Re: caf\u{e9}".to_owned(), false, vec![2])]
         );
         state.mark_article_read("comp.test", 2).unwrap();
-        assert!(row(&state).lead(&state).is_root);
+        assert!(groups(&state).is_empty());
     }
 
     #[test]
-    fn lead_whose_parent_is_not_loaded_is_not_the_root() {
+    fn subject_groups_merge_repeated_subjects_in_walk_order() {
+        // 1 topic -> 2 other -> 3 Re: topic -> 4 (no subject); 5 replies to 1.
         let mut state = SessionState::default();
         state
             .load_articles(
                 "comp.test",
-                [LoadedArticle {
-                    article_number: 8,
-                    metadata: metadata("a", &["gone"], "Re: topic", "invalid"),
-                }],
+                [
+                    article(1, "a", None, "topic"),
+                    article(2, "b", Some("a"), "other"),
+                    article(3, "c", Some("b"), "Re:topic"),
+                    article(4, "d", Some("c"), ""),
+                    article(5, "e", Some("a"), "Re: topic"),
+                ],
             )
             .unwrap();
-        let list = ThreadList::from_session(&state, "comp.test").unwrap();
-        assert_eq!(list.rows[0].root_article_number, 8);
-        assert!(!list.rows[0].lead(&state).is_root);
+
+        assert_eq!(
+            groups(&state),
+            [
+                ("topic".to_owned(), true, vec![1, 3, 4, 5]),
+                ("other".to_owned(), false, vec![2]),
+            ]
+        );
+    }
+
+    #[test]
+    fn subject_groups_are_ordered_by_lowest_unread_article_number() {
+        // The walk visits "late" (article 9) before "early" (article 3), and
+        // reading the root moves the root's subject after "early".
+        let mut state = SessionState::default();
+        state
+            .load_articles(
+                "comp.test",
+                [
+                    article(1, "root", None, "topic"),
+                    article(9, "late", Some("root"), "late"),
+                    article(3, "early", Some("root"), "early"),
+                    article(5, "again", Some("early"), "Re: topic"),
+                ],
+            )
+            .unwrap();
+        let subjects = |state: &SessionState| {
+            groups(state)
+                .into_iter()
+                .map(|(subject, _, _)| subject)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(subjects(&state), ["topic", "early", "late"]);
+        state.mark_article_read("comp.test", 1).unwrap();
+        assert_eq!(subjects(&state), ["early", "Re: topic", "late"]);
     }
 
     #[test]
