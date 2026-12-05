@@ -61,10 +61,13 @@ pub(super) fn parse_group_response(
         });
     }
 
+    // RFC 3977 lets a server follow the arguments with text, such as
+    // `211 10 1 10 comp.test group selected`; only the first five fields count.
     let fields: Vec<&[u8]> = response
         .first_line
         .split(|byte| byte.is_ascii_whitespace())
         .filter(|field| !field.is_empty())
+        .take(5)
         .collect();
     let [status, count, first, last, name] = fields.as_slice() else {
         return Err(GroupSelectionError::MalformedResponse {
@@ -132,6 +135,20 @@ mod tests {
                 count_consistent: true,
             }
         );
+    }
+
+    #[test]
+    fn ignores_text_after_the_group_name() {
+        let selection = parse_group_response(
+            response(211, b"211 10 101 110 comp.test group selected"),
+            "comp.test",
+        )
+        .unwrap();
+        assert_eq!(selection.name, "comp.test");
+        assert_eq!(selection.count, 10);
+        assert_eq!(selection.first_article, 101);
+        assert_eq!(selection.last_article, 110);
+        assert!(selection.count_consistent);
     }
 
     #[test]

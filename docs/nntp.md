@@ -136,7 +136,7 @@ UTF-8 decoding must not occur before the model or decoder boundary. NNTP text an
 
 Start a group by sending `GROUP <name>` and process `211`:
 
-* `<count> <first> <last> <group>`
+* `<count> <first> <last> <group>`, ignoring any text the server adds after the group name;
 * if count is inconsistent with the reported range, retain the range and mark count inconsistent for diagnostics.
 
 A `411` response means that the group is unknown or unavailable. It is returned as `GroupSelectionError::UnknownGroup`, and no `GroupSelection` is created.
