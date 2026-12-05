@@ -1,6 +1,7 @@
 use crate::decoder;
 use crate::model::article::{ArticleMetadata, MessageId, RawArticle};
 use crate::nntp::{ArticleError, NntpSession};
+use crate::persistence::newsrc::NewsrcState;
 use crate::posting::draft::Quote;
 use crate::posting::PostingSettings;
 use crate::state::article_navigation::{plan_subtree_catch_up, ArticleNavigation, SubtreeAdvance};
@@ -988,14 +989,52 @@ impl ReaderState {
     }
 }
 
+/// Writes newsrc to disk, returning the message to report on failure. The
+/// reader calls it whenever read state has changed, so it never touches
+/// files itself.
+pub(crate) type SaveNewsrc<'a> = &'a mut dyn FnMut(&NewsrcState) -> Result<(), String>;
+
+/// The newsrc as last saved. Read state reaches disk as the user reads,
+/// not only when the group is left, so a hangup, kill, or panic loses at
+/// most the step in progress.
+struct NewsrcCheckpoint {
+    saved: NewsrcState,
+}
+
+impl NewsrcCheckpoint {
+    fn new(newsrc: &NewsrcState) -> Self {
+        Self {
+            saved: newsrc.clone(),
+        }
+    }
+
+    /// Saves `newsrc` with `save` if it differs from what was last saved.
+    fn save_if_changed(&mut self, newsrc: &NewsrcState, save: SaveNewsrc) -> Result<(), String> {
+        if *newsrc == self.saved {
+            return Ok(());
+        }
+        save(newsrc)?;
+        self.saved = newsrc.clone();
+        Ok(())
+    }
+}
+
 pub(crate) fn run_interactive(
     session: &mut NntpSession,
     state: &mut SessionState,
     reader_state: ReaderState,
     posting: &PostingSettings,
+    save_newsrc: SaveNewsrc,
 ) -> Result<ReaderExit, ReaderError> {
     let mut terminal = TerminalSession::enter()?;
-    run_interactive_in_session(session, state, reader_state, &mut terminal, posting)
+    run_interactive_in_session(
+        session,
+        state,
+        reader_state,
+        &mut terminal,
+        posting,
+        save_newsrc,
+    )
 }
 
 pub(crate) fn run_interactive_in_session(
@@ -1004,7 +1043,9 @@ pub(crate) fn run_interactive_in_session(
     mut reader_state: ReaderState,
     terminal: &mut TerminalSession,
     posting: &PostingSettings,
+    save_newsrc: SaveNewsrc,
 ) -> Result<ReaderExit, ReaderError> {
+    let mut checkpoint = NewsrcCheckpoint::new(&state.newsrc);
     let mut redraw = true;
     let mut asking_catch_up = false;
     // `_` was typed in the article view and the next key is awaited.
@@ -1098,6 +1139,9 @@ pub(crate) fn run_interactive_in_session(
             redraw = false;
         }
 
+        checkpoint
+            .save_if_changed(&state.newsrc, save_newsrc)
+            .map_err(ReaderError::Save)?;
         let event = event::read()?;
         let key = match event {
             Event::Key(key) => key,
@@ -1420,6 +1464,8 @@ pub enum ReaderError {
     Article(ArticleError),
     Present(crate::terminal::article_view::PresentArticleError),
     State(ReaderStateError),
+    /// Saving newsrc while reading failed; the message names the file.
+    Save(String),
 }
 
 impl std::fmt::Display for ReaderError {
@@ -1429,6 +1475,7 @@ impl std::fmt::Display for ReaderError {
             Self::Article(error) => write!(formatter, "article retrieval failed: {error}"),
             Self::Present(error) => write!(formatter, "{error}"),
             Self::State(error) => write!(formatter, "{error}"),
+            Self::Save(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -1496,6 +1543,43 @@ mod tests {
             100,
             72,
         )
+    }
+
+    #[test]
+    fn newsrc_is_saved_only_when_it_changed_since_the_last_save() {
+        let mut state = session_with_threads(2);
+        let mut checkpoint = NewsrcCheckpoint::new(&state.newsrc);
+        let saves = std::cell::RefCell::new(Vec::new());
+        let mut save = |newsrc: &NewsrcState| {
+            saves.borrow_mut().push(newsrc.clone());
+            Ok(())
+        };
+        checkpoint
+            .save_if_changed(&state.newsrc, &mut save)
+            .unwrap();
+        assert!(saves.borrow().is_empty());
+
+        state.mark_article_read("comp.test", 1).unwrap();
+        checkpoint
+            .save_if_changed(&state.newsrc, &mut save)
+            .unwrap();
+        checkpoint
+            .save_if_changed(&state.newsrc, &mut save)
+            .unwrap();
+        assert_eq!(*saves.borrow(), [state.newsrc.clone()]);
+
+        // A failed save is retried at the next check.
+        state.mark_article_read("comp.test", 2).unwrap();
+        let mut failing = |_: &NewsrcState| Err("could not write newsrc".to_owned());
+        assert_eq!(
+            checkpoint.save_if_changed(&state.newsrc, &mut failing),
+            Err("could not write newsrc".to_owned())
+        );
+        checkpoint
+            .save_if_changed(&state.newsrc, &mut save)
+            .unwrap();
+        assert_eq!(saves.borrow().len(), 2);
+        assert_eq!(saves.borrow()[1], state.newsrc);
     }
 
     #[test]

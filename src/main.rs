@@ -365,8 +365,13 @@ fn run_group(
             group.last_article,
             config.text_width,
         );
-        let reader_result =
-            terminal::reader::run_interactive(session, &mut state, reader, posting_settings);
+        let reader_result = terminal::reader::run_interactive(
+            session,
+            &mut state,
+            reader,
+            posting_settings,
+            &mut |newsrc| write_newsrc(newsrc, config),
+        );
         save_after_reader(&state, config, reader_result).unwrap_or_else(|message| fail(message));
         return;
     }
@@ -611,6 +616,7 @@ fn run_group_selector(configs: &config::ServerConfigs, mut active: ActiveServer)
                     reader,
                     &mut terminal_session,
                     posting_settings,
+                    &mut |newsrc| write_newsrc(newsrc, config),
                 );
                 match save_after_reader(state, config, reader_result) {
                     Ok(reader_exit) => reader_exit,
@@ -680,8 +686,11 @@ fn load_session_state(config: &config::Config) -> Result<SessionState, String> {
 }
 
 fn save_newsrc(state: &SessionState, config: &config::Config) -> Result<(), String> {
-    state
-        .newsrc
+    write_newsrc(&state.newsrc, config)
+}
+
+fn write_newsrc(newsrc: &NewsrcState, config: &config::Config) -> Result<(), String> {
+    newsrc
         .write_atomic(&config.newsrc_path)
         .map_err(|error| format!("could not write {}: {error}", config.newsrc_path.display()))
 }
@@ -698,6 +707,8 @@ fn save_after_reader<T>(
     match (reader_result, saved) {
         (Ok(value), Ok(())) => Ok(value),
         (Ok(_), Err(save_error)) => Err(save_error),
+        // The reader stopped because saving failed, and so did this retry.
+        (Err(terminal::reader::ReaderError::Save(_)), Err(save_error)) => Err(save_error),
         (Err(error), Ok(())) => Err(format!("interactive reader failed: {error}")),
         (Err(error), Err(save_error)) => {
             Err(format!("interactive reader failed: {error}\n{save_error}"))
@@ -1024,6 +1035,14 @@ mod tests {
             "interactive reader failed: terminal I/O failed: tty gone"
         );
         assert!(save.starts_with("could not write"), "{save}");
+
+        // A reader stopped by a failed save reports that failure once.
+        let saving_failed = Err::<(), _>(terminal::reader::ReaderError::Save(
+            "could not write newsrc".to_owned(),
+        ));
+        let error = save_after_reader(&state, &config, saving_failed).unwrap_err();
+        assert!(!error.contains('\n'), "{error}");
+        assert!(error.starts_with("could not write"), "{error}");
         fs::remove_dir_all(directory).unwrap();
     }
 }
