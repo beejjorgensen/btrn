@@ -1,11 +1,38 @@
-//! Breaking display text into rows of at most a given number of characters.
-//! Widths count characters, not bytes.
+//! Breaking display text into rows of at most a given number of terminal
+//! columns. Widths are display columns, not characters or bytes: East Asian
+//! wide and fullwidth characters take two columns, and combining marks none.
+
+use unicode_width::UnicodeWidthChar;
+
+/// The terminal columns `character` takes. A control character counts as
+/// the one-column U+FFFD it is shown as.
+pub fn char_width(character: char) -> usize {
+    character.width().unwrap_or(1)
+}
+
+/// The terminal columns `text` takes: the sum of its characters' widths.
+pub fn text_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// How many of `text`'s leading characters fit in `width` columns. Zero-width
+/// characters right after the last one that fits are included with it.
+pub fn fit_len(text: &[char], width: usize) -> usize {
+    let mut used = 0;
+    for (index, character) in text.iter().enumerate() {
+        used += char_width(*character);
+        if used > width {
+            return index;
+        }
+    }
+    text.len()
+}
 
 /// Where the next row of `text` ends and where the row after it starts,
 /// wrapping at a word boundary: the row ends before the last run of spaces
-/// that starts within `width` characters, and that run is dropped. A row
-/// with nothing but leading spaces before its break point, or with no space
-/// at all, is broken at `width` instead. Text that fits is one row.
+/// that starts within `width` columns, and that run is dropped. A row with
+/// nothing but leading spaces before its break point, or with no space at
+/// all, is broken at `width` instead. Text that fits is one row.
 pub fn word_break(text: &[char], width: usize) -> (usize, usize) {
     word_break_from(text, width, 1)
 }
@@ -14,10 +41,13 @@ pub fn word_break(text: &[char], width: usize) -> (usize, usize) {
 /// or later is a break point, so the first `earliest` characters (such as a
 /// header's `Subject: ` label) are never left on a row by themselves.
 pub fn word_break_from(text: &[char], width: usize, earliest: usize) -> (usize, usize) {
-    if text.len() <= width {
-        return (text.len(), text.len());
+    let fits = fit_len(text, width);
+    if fits == text.len() {
+        return (fits, fits);
     }
-    let run_start = (earliest.max(1)..=width)
+    // A space just past the last character that fits still ends the row
+    // within `width`, since the space itself is dropped.
+    let run_start = (earliest.max(1)..=fits)
         .rev()
         .find(|&index| text[index] == ' ' && text[index - 1] != ' ');
     match run_start {
@@ -33,15 +63,16 @@ pub fn word_break_from(text: &[char], width: usize, earliest: usize) -> (usize, 
 }
 
 /// Where the next row of `text` ends when broken at exactly `width`
-/// characters, and where the row after it starts.
+/// columns, and where the row after it starts. A row always takes at least
+/// one character, even one wider than `width`, so wrapping makes progress.
 pub fn hard_break(text: &[char], width: usize) -> (usize, usize) {
-    let end = text.len().min(width);
+    let end = fit_len(text, width).max(1).min(text.len());
     (end, end)
 }
 
-/// `text` as rows of at most `width` characters, broken with
-/// [`word_break`]. An empty line is one empty row, and spaces left over at
-/// the end of a line make no row of their own.
+/// `text` as rows of at most `width` columns, broken with [`word_break`].
+/// An empty line is one empty row, and spaces left over at the end of a
+/// line make no row of their own.
 pub fn wrap_words(text: &[char], width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
@@ -126,9 +157,34 @@ mod tests {
     }
 
     #[test]
-    fn counts_characters_not_bytes() {
+    fn counts_columns_not_characters_or_bytes() {
         assert_eq!(wrap("éé éé éé", 5), ["éé éé", "éé"]);
-        assert_eq!(wrap("日本語 日本語", 3), ["日本語", "日本語"]);
+        // Each of these characters takes two columns.
+        assert_eq!(wrap("日本語 日本語", 6), ["日本語", "日本語"]);
+        assert_eq!(wrap("日本語 日本語", 13), ["日本語 日本語"]);
+        assert_eq!(wrap("日本語日本語", 5), ["日本", "語日", "本語"]);
+        // A combining accent takes no column.
+        assert_eq!(wrap("e\u{301}e\u{301} ab", 2), ["e\u{301}e\u{301}", "ab"]);
+    }
+
+    #[test]
+    fn measures_display_columns() {
+        assert_eq!(text_width("abc"), 3);
+        assert_eq!(text_width("日本"), 4);
+        assert_eq!(text_width("e\u{301}"), 1);
+        assert_eq!(text_width("\u{1b}"), 1);
+        let text = "a日b".chars().collect::<Vec<_>>();
+        assert_eq!(fit_len(&text, 0), 0);
+        assert_eq!(fit_len(&text, 2), 1);
+        assert_eq!(fit_len(&text, 3), 2);
+        assert_eq!(fit_len(&text, 4), 3);
+        let accented = "e\u{301}x".chars().collect::<Vec<_>>();
+        assert_eq!(fit_len(&accented, 1), 2);
+    }
+
+    #[test]
+    fn a_character_wider_than_the_row_still_makes_progress() {
+        assert_eq!(wrap("日本", 1), ["日", "本"]);
     }
 
     #[test]

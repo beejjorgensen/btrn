@@ -22,6 +22,7 @@ use crate::terminal::thread_selector::{
     cursor_row, lettered_rows, page_thread_row_y, render_thread_list, thread_pages,
     thread_prompt_row, ThreadPage,
 };
+use crate::terminal::wrap;
 use crate::thread::ThreadRef;
 use crossterm::cursor::{MoveTo, MoveToColumn};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -1416,7 +1417,7 @@ fn write_question(
 /// Writes `notice` after the just-drawn `prompt` on the bottom line, cut to
 /// the columns the prompt leaves.
 fn write_notice(output: &mut impl Write, prompt: &str, notice: &str, width: u16) -> io::Result<()> {
-    let used = u16::try_from(prompt.chars().count()).unwrap_or(u16::MAX);
+    let used = u16::try_from(wrap::text_width(prompt)).unwrap_or(u16::MAX);
     selector::write_line(
         output,
         &format!("  {notice}"),

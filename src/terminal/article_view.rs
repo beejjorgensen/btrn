@@ -363,12 +363,16 @@ pub fn body_lines(body: &str, width: usize) -> Vec<String> {
     for line in body.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let mut characters = Vec::with_capacity(line.len());
+        let mut column = 0;
         for character in line.chars() {
             if character == '\t' {
-                let spaces = TAB_STOP - characters.len() % TAB_STOP;
+                let spaces = TAB_STOP - column % TAB_STOP;
                 characters.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
             } else {
-                characters.push(selector::printable_char(character));
+                let character = selector::printable_char(character);
+                characters.push(character);
+                column += wrap::char_width(character);
             }
         }
         rows.extend(wrap::wrap_words(&characters, width));
@@ -421,7 +425,7 @@ pub fn write_prefix_prompt(
     width: u16,
 ) -> io::Result<()> {
     queue!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    let typed_width = u16::try_from(typed.chars().count()).unwrap_or(u16::MAX);
+    let typed_width = u16::try_from(wrap::text_width(typed)).unwrap_or(u16::MAX);
     if at_end {
         selector::write_line(
             output,
@@ -452,7 +456,7 @@ pub fn render_article_page(
         output.write_all(row.as_bytes())?;
         if let Some(hierarchy) = layout.hierarchy.get(start + index) {
             let column = usize::from(width).saturating_sub(HIERARCHY_WIDTH);
-            let padding = column.saturating_sub(row.chars().count());
+            let padding = column.saturating_sub(wrap::text_width(row));
             output.write_all(" ".repeat(padding).as_bytes())?;
             write_hierarchy_row(output, hierarchy)?;
         }
@@ -775,6 +779,12 @@ mod tests {
         );
         assert_eq!(body_lines("a\n\nb", 80), ["a", "", "b"]);
         assert!(body_lines("", 80).is_empty());
+        // A wide character takes two columns of the tab stop and the row.
+        assert_eq!(body_lines("\u{65e5}\tb", 80), ["\u{65e5}      b"]);
+        assert_eq!(
+            body_lines("\u{65e5}\u{672c} \u{65e5}\u{672c}", 5),
+            ["\u{65e5}\u{672c}", "\u{65e5}\u{672c}"]
+        );
     }
 
     #[test]

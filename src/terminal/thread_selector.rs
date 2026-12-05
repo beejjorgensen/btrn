@@ -5,7 +5,7 @@ use crate::decoder::decode_header_value;
 use crate::state::selector_cursor::SelectorCursor;
 use crate::state::thread_list::{ThreadLead, ThreadList, ThreadRow};
 use crate::state::SessionState;
-use crate::terminal::selector;
+use crate::terminal::{selector, wrap};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
 use std::collections::BTreeSet;
@@ -184,23 +184,26 @@ fn email_username(address: &str) -> &str {
         .trim()
 }
 
-fn truncate_thread_author(author: &str) -> String {
+/// `author` filling the thread selector's 18-column author field: cut with
+/// `...` when longer, padded with spaces when shorter. Widths are terminal
+/// columns, so wide characters count twice.
+fn author_column(author: &str) -> String {
     const AUTHOR_COLUMN_WIDTH: usize = 18;
-    let mut characters = author.chars();
-    let mut truncated = characters
-        .by_ref()
-        .take(AUTHOR_COLUMN_WIDTH)
-        .collect::<String>();
-    if characters.next().is_some() {
-        truncated.truncate(
-            truncated
-                .char_indices()
-                .nth(AUTHOR_COLUMN_WIDTH - 3)
-                .map_or(truncated.len(), |(index, _)| index),
-        );
+    let characters = author
+        .chars()
+        .map(selector::printable_char)
+        .collect::<Vec<_>>();
+    let mut column = if wrap::fit_len(&characters, AUTHOR_COLUMN_WIDTH) == characters.len() {
+        characters.into_iter().collect::<String>()
+    } else {
+        let kept = wrap::fit_len(&characters, AUTHOR_COLUMN_WIDTH - 3);
+        let mut truncated = characters[..kept].iter().collect::<String>();
         truncated.push_str("...");
-    }
-    truncated
+        truncated
+    };
+    let padding = AUTHOR_COLUMN_WIDTH.saturating_sub(wrap::text_width(&column));
+    column.extend(std::iter::repeat_n(' ', padding));
+    column
 }
 
 /// The subject a thread selector row shows. A thread's root shows its
@@ -229,10 +232,10 @@ fn thread_heading(
     unresolved: &str,
 ) -> String {
     format!(
-        "{}{} {:<18} {:>3}  {}{}",
+        "{}{} {} {:>3}  {}{}",
         letter,
         if marked && letter != ' ' { "+" } else { " " },
-        truncate_thread_author(author),
+        author_column(author),
         unread_count.min(999),
         lead,
         unresolved
@@ -598,6 +601,17 @@ mod tests {
         assert_eq!(&line[22..25], "999");
         assert!(line.starts_with("a  A Very Long Aut... 999"));
         assert!(!line.contains(" 1234 "));
+    }
+
+    #[test]
+    fn the_author_field_is_eighteen_columns_with_wide_characters() {
+        // Each of these characters takes two columns.
+        assert_eq!(author_column("山田太郎"), "山田太郎          ");
+        assert_eq!(wrap::text_width(&author_column("山田太郎")), 18);
+        let long = author_column("山田太郎山田太郎山田太郎");
+        assert_eq!(long, "山田太郎山田太... ");
+        assert_eq!(wrap::text_width(&long), 18);
+        assert_eq!(author_column("Jane"), format!("Jane{}", " ".repeat(14)));
     }
 
     #[test]

@@ -6,6 +6,12 @@ Text inside `[[double square brackets]]` is rendered in inverse colors without
 the brackets. Most keystrokes take effect immediately; pressing Return is not
 required except where noted.
 
+Widths, cuts, padding, and wrap columns on every screen count terminal
+columns, not characters or bytes: East Asian wide and fullwidth characters
+take two columns and combining marks none (`char_width` in
+`src/terminal/wrap.rs`). A wide character that would straddle a cut is left
+out.
+
 ## Startup Status — Implemented
 
 In interactive mode, while btrn connects and loads before its first screen,
@@ -657,7 +663,7 @@ above, and those break at the column.
 In the body, tabs expand to 8-column stops counted from the start of the
 line, and control characters are shown as U+FFFD. Long lines wrap at the
 smaller of [`text_width`](./persistence.md#config--implemented) (default 80)
-and the terminal width, counted in characters, not bytes:
+and the terminal width, counted in terminal columns:
 
 * A line breaks at the last run of spaces that starts within the wrap
   column, and that whole run is dropped. A row may fill the column exactly.

@@ -14,6 +14,7 @@ use crate::posting::PostingSettings;
 use crate::terminal::is_interrupt;
 use crate::terminal::selector::printable_char;
 use crate::terminal::session::TerminalSession;
+use crate::terminal::wrap;
 use crossterm::cursor::{MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
@@ -187,7 +188,7 @@ pub(crate) fn wrap_paragraph(text: &str, width: usize) -> Vec<String> {
         let word_len = rest.find(' ').unwrap_or(rest.len());
         let mut word = &rest[..word_len];
         rest = &rest[word_len..];
-        let columns = |text: &str| text.chars().count();
+        let columns = wrap::text_width;
         if !line.is_empty() && columns(&line) + columns(separator) + columns(word) <= width {
             line.push_str(separator);
             line.push_str(word);
@@ -197,9 +198,11 @@ pub(crate) fn wrap_paragraph(text: &str, width: usize) -> Vec<String> {
             lines.push(std::mem::take(&mut line));
         }
         while columns(word) > width {
+            let characters = word.chars().collect::<Vec<_>>();
+            let fits = wrap::fit_len(&characters, width).max(1);
             let split = word
                 .char_indices()
-                .nth(width)
+                .nth(fits)
                 .map_or(word.len(), |(index, _)| index);
             lines.push(word[..split].to_owned());
             word = &word[split..];
@@ -848,6 +851,8 @@ mod tests {
         assert_eq!(wrap_paragraph("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
         assert_eq!(wrap_paragraph("", 10), [""]);
         assert_eq!(wrap_paragraph("a  b", 10), ["a  b"]);
+        // Wide characters take two columns each.
+        assert_eq!(wrap_paragraph("日本語 日本", 4), ["日本", "語", "日本"]);
     }
 
     #[test]

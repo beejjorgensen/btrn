@@ -1,4 +1,5 @@
 use crate::state::selector_cursor::SelectorCommand;
+use crate::terminal::wrap;
 use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
 use crossterm::event::KeyCode;
 use crossterm::style::{Attribute, SetAttribute};
@@ -211,16 +212,20 @@ pub(crate) fn printable_char(character: char) -> char {
     }
 }
 
+/// `line` with control characters replaced, cut to `width` terminal columns
+/// with a final `…` when it does not fit.
 pub(crate) fn fit_terminal_line(line: &str, width: u16) -> String {
-    let sanitized = line.chars().map(printable_char).collect::<String>();
+    let sanitized = line.chars().map(printable_char).collect::<Vec<_>>();
     let width = usize::from(width);
-    if sanitized.chars().count() <= width {
-        return sanitized;
+    if wrap::fit_len(&sanitized, width) == sanitized.len() {
+        return sanitized.into_iter().collect();
     }
     if width == 0 {
         return String::new();
     }
-    let mut fitted: String = sanitized.chars().take(width - 1).collect();
+    let mut fitted: String = sanitized[..wrap::fit_len(&sanitized, width - 1)]
+        .iter()
+        .collect();
     fitted.push('…');
     fitted
 }
@@ -439,5 +444,10 @@ mod tests {
         // Width counts characters, not UTF-8 bytes.
         assert_eq!(fit_terminal_line("café", 4), "café");
         assert_eq!(fit_terminal_line("caféterias", 5), "café…");
+        // Wide characters take two columns; one that would straddle the
+        // edge is left out.
+        assert_eq!(fit_terminal_line("日本語", 6), "日本語");
+        assert_eq!(fit_terminal_line("日本語", 5), "日本…");
+        assert_eq!(fit_terminal_line("日本語", 4), "日…");
     }
 }
