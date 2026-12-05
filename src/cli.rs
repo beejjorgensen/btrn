@@ -1,6 +1,7 @@
 //! Command-line argument parsing and plain-text output for the
 //! non-interactive modes.
 
+use crate::decoder::DecodeIssue;
 use crate::group_loader::LoadedGroupThreads;
 use crate::state::SessionState;
 
@@ -215,6 +216,15 @@ pub fn ignored_rows_report(group: &str, loaded: &LoadedGroupThreads) -> Vec<Stri
     lines
 }
 
+/// One stderr line per decoding issue. Issues can quote article header
+/// text, such as a charset label, so control characters are replaced.
+pub fn decoding_issues_report(issues: &[DecodeIssue]) -> Vec<String> {
+    issues
+        .iter()
+        .map(|issue| printable(&format!("article decoding issue: {issue}")))
+        .collect()
+}
+
 /// Server text with control characters replaced by U+FFFD, so it cannot
 /// drive the user's terminal.
 pub(crate) fn printable(text: &str) -> String {
@@ -235,6 +245,23 @@ mod tests {
     use crate::model::article::{ArticleMetadata, MessageId};
     use crate::state::thread_list::ThreadList;
     use crate::state::LoadedArticle;
+
+    #[test]
+    fn decoding_issues_cannot_drive_the_terminal() {
+        let issues = [
+            DecodeIssue::UnsupportedCharset {
+                label: "x\u{1b}]0;title\u{7}".to_owned(),
+            },
+            DecodeIssue::MalformedMultipart,
+        ];
+        assert_eq!(
+            decoding_issues_report(&issues),
+            [
+                "article decoding issue: unsupported charset x\u{fffd}]0;title\u{fffd}",
+                "article decoding issue: malformed multipart article",
+            ]
+        );
+    }
 
     #[test]
     fn ignored_rows_report_names_the_group_and_each_kind() {

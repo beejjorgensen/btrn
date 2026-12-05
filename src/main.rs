@@ -412,8 +412,8 @@ fn present_one_article(
 ) {
     let decoded = terminal::reader::fetch_decoded_article(session, article_number)
         .unwrap_or_else(|error| fail(format_args!("article {article_number} failed: {error}")));
-    for issue in &decoded.issues {
-        eprintln!("article decoding issue: {issue}");
+    for line in cli::decoding_issues_report(&decoded.issues) {
+        eprintln!("{line}");
     }
     let width = crossterm::terminal::size().map_or(80, |(width, _)| width);
     let more_unread = state.groups.get(name).map_or(0, |group_state| {

@@ -96,7 +96,8 @@ Command-line entry points:
   article as plain lines, without screen control, paging, or a prompt
   (`print_article`), so the output can be piped. It marks the article read
   only after the output has been flushed successfully, and then saves newsrc
-  atomically.
+  atomically. Decoding issues go to stderr, with control characters printed
+  as U+FFFD, since they can quote article header text.
 * `--print --group <name> --thread-root <number>` opens the first unread article in a
   loaded thread, falling back to its first article when all are read. It
   reports an explicit error if the requested root is outside the loaded
