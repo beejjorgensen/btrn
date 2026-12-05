@@ -122,6 +122,8 @@ netiquette](https://www.rfc-editor.org/info/rfc1855/).
    * To pick your editor for posting, set `BTRN_EDITOR` or `EDITOR`, or
      `editor` in the config. The default is `vim`.
 
+If you want, it can be installed with `cargo install --path . btrn`.
+
 ## Important Files and Directories
 
 ### Your files
