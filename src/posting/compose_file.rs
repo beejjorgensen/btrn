@@ -118,22 +118,59 @@ impl std::fmt::Display for EditorError {
 impl std::error::Error for EditorError {}
 
 /// Runs `command` (program, then arguments) on `path` and waits for it. The
-/// program is found through `PATH`; no shell is used.
+/// program is found through `PATH`; no shell is used. While the editor runs,
+/// Ctrl-C belongs to it: btrn ignores SIGINT, which the terminal sends to
+/// the whole foreground process group, and the editor gets the usual action.
 pub fn run_editor(command: &[String], path: &Path) -> Result<(), EditorError> {
     let (program, arguments) = command
         .split_first()
         .filter(|(program, _)| !program.is_empty())
         .ok_or(EditorError::NoCommand)?;
-    let status = Command::new(program)
-        .args(arguments)
-        .arg(path)
-        .status()
-        .map_err(EditorError::Launch)?;
+    let mut editor = Command::new(program);
+    editor.args(arguments).arg(path);
+    let status = status_ignoring_interrupts(&mut editor).map_err(EditorError::Launch)?;
     if status.success() {
         Ok(())
     } else {
         Err(EditorError::Failed(status.code()))
     }
+}
+
+/// Serializes editor runs, so overlapping runs (only possible in tests)
+/// cannot restore each other's SIGINT disposition out of order.
+static EDITOR_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+fn status_ignoring_interrupts(command: &mut Command) -> io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::CommandExt;
+
+    let _running = EDITOR_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: `signal` only changes this process's SIGINT disposition, and
+    // the previous one is restored below before returning.
+    let previous = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    // The child inherits an ignored signal across `exec`, so it puts back
+    // what btrn had. A handler address resets to the default on `exec`.
+    // SAFETY: `signal` is async-signal-safe, as `pre_exec` requires.
+    unsafe {
+        command.pre_exec(move || {
+            libc::signal(libc::SIGINT, previous);
+            Ok(())
+        });
+    }
+    let status = command.status();
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGINT, previous) };
+    status
+}
+
+#[cfg(not(unix))]
+fn status_ignoring_interrupts(command: &mut Command) -> io::Result<std::process::ExitStatus> {
+    let _running = EDITOR_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.status()
 }
 
 #[cfg(test)]
@@ -234,6 +271,27 @@ mod tests {
             run_editor(&[], file.path()),
             Err(EditorError::NoCommand)
         ));
+        drop(file);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Ctrl-C at the terminal signals every process in the foreground group.
+    /// The editor stands in for that by signalling its parent (this test
+    /// process, which would die without the fix) and then itself.
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_while_the_editor_runs_belongs_to_the_editor() {
+        let directory = scratch_dir("interrupt");
+        let file = CompositionFile::create_in(&directory, "draft\n").unwrap();
+        let interrupted = run_editor(
+            &[
+                "sh".into(),
+                "-c".into(),
+                "kill -INT $PPID; kill -INT $$; exit 0".into(),
+            ],
+            file.path(),
+        );
+        assert!(matches!(interrupted, Err(EditorError::Failed(None))));
         drop(file);
         fs::remove_dir_all(&directory).unwrap();
     }

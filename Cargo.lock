@@ -51,6 +51,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "encoding_rs",
+ "libc",
  "rustls",
  "rustls-native-certs",
  "serde",

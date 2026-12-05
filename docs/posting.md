@@ -512,7 +512,9 @@ This menu is also shown after the editor exits with a non-zero status.
 Ctrl-C exits the program from any screen, including the posting
 screens. It behaves like quitting with `Esc` from the reader: newsrc is
 saved, the terminal is restored, and the temporary composition file is
-deleted. While the editor is running, Ctrl-C belongs to the editor.
+deleted. While the editor is running, Ctrl-C belongs to the editor: btrn
+ignores SIGINT until the editor exits, and the editor starts with btrn's
+usual SIGINT action.
 
 ## Rationale — not binding
 

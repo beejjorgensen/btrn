@@ -12,3 +12,6 @@ rustls = "0.23"
 rustls-native-certs = "0.8"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2.2", default-features = false, features = ["std", "serde", "parse"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
