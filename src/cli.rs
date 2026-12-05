@@ -4,8 +4,9 @@
 use crate::group_loader::LoadedGroupThreads;
 use crate::state::SessionState;
 
-pub const USAGE: &str = "usage: btrn [host] [port] [--server <name>] [--plaintext] [--group <name>] [--article <number>] [--thread-root <number>] [--flat] [--interactive]\n\
-     use --interactive without --group to select newsgroups interactively\n\
+pub const USAGE: &str = "usage: btrn [host] [port] [--server <name>] [--plaintext] [--group <name>] [--print [--article <number> | --thread-root <number> | --flat]]\n\
+     without --print, btrn opens the newsgroup selector, or with --group that\n\
+     group's thread selector; --print prints plain text and exits instead\n\
      --server chooses a configured server by name or host; the host, port, and\n\
      --plaintext then override that server's settings\n\
      configure servers and optional credentials in ~/.config/btrn/config.toml";
@@ -19,7 +20,9 @@ pub struct Arguments {
     pub port: Option<u16>,
     pub plaintext: bool,
     pub flat_overview: bool,
-    pub interactive: bool,
+    /// `--print`: print plain text and exit instead of opening the
+    /// interactive screens.
+    pub print: bool,
     pub group: Option<String>,
     pub article: Option<u64>,
     pub thread_root: Option<u64>,
@@ -37,7 +40,7 @@ impl Arguments {
             match argument.as_str() {
                 "--plaintext" => parsed.plaintext = true,
                 "--flat" => parsed.flat_overview = true,
-                "--interactive" => parsed.interactive = true,
+                "--print" => parsed.print = true,
                 "--server" => {
                     if parsed.server.is_some() {
                         return Err("--server may only be specified once".to_owned());
@@ -95,6 +98,15 @@ impl Arguments {
         let group = self.group.is_some();
         let article = self.article.is_some();
         let thread_root = self.thread_root.is_some();
+        if article && !self.print {
+            return Err("--article requires --print");
+        }
+        if thread_root && !self.print {
+            return Err("--thread-root requires --print");
+        }
+        if self.flat_overview && !self.print {
+            return Err("--flat requires --print");
+        }
         if article && !group {
             return Err("--article requires --group");
         }
@@ -113,12 +125,17 @@ impl Arguments {
         if self.flat_overview && article {
             return Err("--flat cannot be used with --article");
         }
-        if self.interactive && (article || thread_root || self.flat_overview) {
-            return Err(
-                "--interactive cannot be combined with --article, --thread-root, or --flat",
-            );
-        }
         Ok(())
+    }
+
+    /// Rejects the interactive mode, the default without `--print`, when
+    /// stdin and stdout are not both terminals, before anything connects.
+    pub fn check_terminal(&self, has_terminal: bool) -> Result<(), &'static str> {
+        if self.print || has_terminal {
+            Ok(())
+        } else {
+            Err("interactive mode needs a terminal; use --print for plain output")
+        }
     }
 }
 
@@ -285,17 +302,21 @@ mod tests {
         assert_eq!(parsed.host.as_deref(), Some("news.example"));
         assert_eq!(parsed.port, Some(119));
         assert!(parsed.plaintext);
+        assert!(!parsed.print);
         assert_eq!(parsed.group.as_deref(), Some("comp.test"));
         assert_eq!(parse(&[]).unwrap(), Arguments::default());
+        assert!(parse(&["--print"]).unwrap().print);
     }
 
     #[test]
     fn reports_bad_values_duplicates_and_extra_arguments() {
         assert_eq!(parse(&["host", "x"]).unwrap_err(), "invalid port: x");
         assert_eq!(parse(&["host", "0"]).unwrap_err(), "invalid port: 0");
+        assert_eq!(parse(&["--prnt"]).unwrap_err(), "unknown option: --prnt");
+        // The removed flag is no different from any other unknown option.
         assert_eq!(
-            parse(&["--interactve"]).unwrap_err(),
-            "unknown option: --interactve"
+            parse(&["--interactive"]).unwrap_err(),
+            "unknown option: --interactive"
         );
         assert_eq!(
             parse(&["host", "-p", "119"]).unwrap_err(),
@@ -314,18 +335,18 @@ mod tests {
             "--group may only be specified once"
         );
         assert_eq!(
-            parse(&["--article", "0"]).unwrap_err(),
+            parse(&["--print", "--article", "0"]).unwrap_err(),
             "--article requires a positive article number"
         );
         assert_eq!(
-            parse(&["--thread-root", "1", "--thread-root", "2"]).unwrap_err(),
+            parse(&["--print", "--thread-root", "1", "--thread-root", "2"]).unwrap_err(),
             "--thread-root may only be specified once"
         );
     }
 
     #[test]
     fn parses_the_server_option() {
-        let parsed = parse(&["--server", "eternal", "--interactive"]).unwrap();
+        let parsed = parse(&["--server", "eternal"]).unwrap();
         assert_eq!(parsed.server.as_deref(), Some("eternal"));
         assert_eq!(parsed.host, None);
         let parsed = parse(&["news.example", "--server", "news.example"]).unwrap();
@@ -342,24 +363,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_interactive_mode_needs_a_terminal() {
+        let interactive = parse(&["--group", "g"]).unwrap();
+        assert_eq!(interactive.check_terminal(true), Ok(()));
+        assert_eq!(
+            interactive.check_terminal(false),
+            Err("interactive mode needs a terminal; use --print for plain output")
+        );
+        assert_eq!(parse(&["--print"]).unwrap().check_terminal(false), Ok(()));
+    }
+
+    #[test]
     fn rejects_meaningless_option_combinations() {
         // Parsing itself rejects them, before main connects to anything.
         let check = |arguments: &[&str]| parse(arguments).map(|_| ());
         let error = |message: &str| Err(message.to_owned());
         assert_eq!(
-            check(&["--article", "1"]),
+            check(&["--group", "g", "--article", "1"]),
+            error("--article requires --print")
+        );
+        assert_eq!(
+            check(&["--group", "g", "--thread-root", "1"]),
+            error("--thread-root requires --print")
+        );
+        assert_eq!(
+            check(&["--group", "g", "--flat"]),
+            error("--flat requires --print")
+        );
+        assert_eq!(
+            check(&["--print", "--article", "1"]),
             error("--article requires --group")
         );
         assert_eq!(
-            check(&["--group", "g", "--thread-root", "1", "--article", "2"]),
+            check(&[
+                "--print",
+                "--group",
+                "g",
+                "--thread-root",
+                "1",
+                "--article",
+                "2"
+            ]),
             error("--thread-root cannot be used with --article")
         );
-        assert_eq!(check(&["--flat"]), error("--flat requires --group"));
         assert_eq!(
-            check(&["--group", "g", "--interactive", "--flat"]),
-            error("--interactive cannot be combined with --article, --thread-root, or --flat")
+            check(&["--print", "--flat"]),
+            error("--flat requires --group")
         );
-        assert_eq!(check(&["--group", "g", "--article", "1"]), Ok(()));
-        assert_eq!(check(&["--interactive"]), Ok(()));
+        assert_eq!(
+            check(&["--print", "--group", "g", "--article", "1"]),
+            Ok(())
+        );
+        assert_eq!(check(&["--print", "--group", "g", "--flat"]), Ok(()));
+        assert_eq!(check(&["--print"]), Ok(()));
+        assert_eq!(check(&["--group", "g"]), Ok(()));
+        assert_eq!(check(&[]), Ok(()));
     }
 }

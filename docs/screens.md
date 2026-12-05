@@ -44,7 +44,7 @@ screen, so Ctrl-C still interrupts a slow connection and a password command
 can use the terminal for a prompt (`src/terminal/startup_status.rs`). Step
 text is fitted to leave the last terminal column free, and on the
 connecting line also room for `Done.`. Control characters become U+FFFD. The lines are shown only when standard
-output is a terminal, and never in non-interactive modes. They never contain
+output is a terminal, and never with `--print`. They never contain
 credentials or the password command.
 
 ## Newsgroup and Thread Selector Common — Implemented
@@ -521,8 +521,8 @@ move through it even to groups already read and no longer marked, and they
 do not wrap. The run ends at `q` (except at an article's `--MORE--` prompt,
 where `q` goes to the end-of-article prompt), or when `N` or `P` would move past either
 end; the newsgroup selector is then shown. A group unsubscribed with `u`
-during the run stays in it, and `P` can still reach it. Opened with `--interactive
---group`, there is no run and every way out of the group exits the program
+during the run stays in it, and `P` can still reach it. Opened with
+`--group`, there is no run and every way out of the group exits the program
 after saving newsrc.
 
 ### Finishing a Group — Implemented
@@ -552,7 +552,7 @@ grown, or the new articles give no unread threads (for example, they were
 cancelled), the reader leaves the group as described above. A `GROUP`
 failure here ends the program, as it does when entering a group. `q`, `N`,
 `P`, `u`, and Ctrl-C leave without checking; entering a group always loads
-it fresh. Opened with `--interactive --group`, there is no run and no check.
+it fresh. Opened with `--group`, there is no run and no check.
 
 The newsgroup name at the top and the entire `Select Threads` prompt line are
 rendered in inverse colors. Article rows without a letter start in the
@@ -754,7 +754,7 @@ Keys:
   further articles read, then leave the group as `N` on the thread selector
   does: read the next group in the reading run, or, after the last one, show
   the newsgroup selector, which no longer lists the group. Opened with
-  `--interactive --group`, the program exits, as from any way out of the
+  `--group`, the program exits, as from any way out of the
   group (see [Thread Selector](#thread-selector--implemented)). On the
   thread and newsgroup selectors `u` is a row letter, not this command.
 * `F`: post a followup that quotes this article (see [posting.md](./posting.md))

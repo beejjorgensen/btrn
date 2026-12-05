@@ -23,7 +23,7 @@ use state::SessionState;
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use terminal::group_selector::GroupSelectorExit;
 use terminal::reader::ReaderExit;
 use terminal::session::TerminalSession;
@@ -31,6 +31,9 @@ use terminal::startup_status;
 
 fn main() {
     let arguments = cli::Arguments::parse(std::env::args().skip(1))
+        .unwrap_or_else(|message| usage_error(message));
+    arguments
+        .check_terminal(io::stdin().is_terminal() && io::stdout().is_terminal())
         .unwrap_or_else(|message| usage_error(message));
 
     let mut configs = config::ServerConfigs::load().unwrap_or_else(|error| {
@@ -57,7 +60,7 @@ fn main() {
         usage_error(config::ConfigError::MissingServer);
     }
 
-    if arguments.interactive {
+    if !arguments.print {
         startup_status::enable();
     }
     let (mut session, capabilities) = open_server(config).unwrap_or_else(|message| fail(message));
@@ -74,7 +77,7 @@ fn main() {
     }
 
     print_diagnostics(&capabilities_report(&capabilities));
-    if arguments.interactive {
+    if !arguments.print {
         let active =
             ActiveServer::load(start, session, config).unwrap_or_else(|message| fail(message));
         run_group_selector(&configs, active);
@@ -329,8 +332,8 @@ fn discover_capabilities(session: &mut NntpSession) -> Result<nntp::ServerCapabi
         .map_err(|error| format!("CAPABILITIES failed: {error}"))
 }
 
-/// The `--group` modes: the interactive reader, one article, or an overview
-/// listing.
+/// The `--group` modes: the interactive reader, or with `--print` one
+/// article or an overview listing.
 fn run_group(
     session: &mut NntpSession,
     config: &config::Config,
@@ -343,13 +346,19 @@ fn run_group(
         .select_group(name)
         .unwrap_or_else(|error| fail(format_args!("GROUP {name} failed: {error}")));
     startup_status::finish();
-    println!(
-        "{}: {} articles, range {}-{} (count consistent: {})",
-        group.name, group.count, group.first_article, group.last_article, group.count_consistent
-    );
+    if arguments.print {
+        println!(
+            "{}: {} articles, range {}-{} (count consistent: {})",
+            group.name,
+            group.count,
+            group.first_article,
+            group.last_article,
+            group.count_consistent
+        );
+    }
     startup_status::show("Loading threads...");
     let mut state = load_session_state(config).unwrap_or_else(|message| fail(message));
-    if arguments.interactive {
+    if !arguments.print {
         let loaded = load_threads(session, &mut state, &group, config, name);
         let reader = terminal::reader::ReaderState::new(
             loaded.threads,

@@ -96,19 +96,19 @@ netiquette](https://www.rfc-editor.org/info/rfc1855/).
 3. **Launch it:**
 
    ```
-   cargo run -- --interactive
+   cargo run
    ```
 
    The host can also be given on the command line, which overrides the
    config's `server`:
 
    ```
-   cargo run -- news.eternal-september.org --interactive
+   cargo run -- news.eternal-september.org
    ```
 
    To build a standalone binary instead, run `cargo build --release`
-   and use `target/release/btrn --interactive`, or `cargo install --path .`
-   and then just `btrn --interactive`.
+   and use `target/release/btrn`, or `cargo install --path .`
+   and then just `btrn`.
 
 4. **Read news.** Type a group's letter to mark it (or don't mark
    anything to read them all), press Space to read, and keep pressing
@@ -386,7 +386,7 @@ selector.
 | Esc | Quit btrn |
 | Ctrl-C | Quit btrn |
 
-When started with `--interactive --group name`, leaving the group in any
+When started with `--group name`, leaving the group in any
 way exits btrn.
 
 **Catch-up question**: `Mark everything in group as read? [yn]` — `y`
@@ -476,35 +476,41 @@ The full screen specification, with layouts, is in
 
 ```
 btrn [host] [port] [--server <name>] [--plaintext] [--group <name>]
-     [--article <number>] [--thread-root <number>] [--flat] [--interactive]
+     [--print [--article <number> | --thread-root <number> | --flat]]
 ```
 
 With `cargo run`, put the options after `--`, as in
-`cargo run -- --interactive`.
+`cargo run -- --group comp.test`.
 
 | Option | Meaning |
 | --- | --- |
 | `host`, `port` | Override the server's host and port from the config. |
 | `--server <name>` | Use the configured server with this `name` or host. |
-| `--interactive` | Open the newsgroup selector. This is the normal way to read news. |
-| `--interactive --group <name>` | Open that group's thread selector directly. |
+| `--group <name>` | Open that group's thread selector directly instead of the newsgroup selector. |
 | `--plaintext` | Connect without TLS. Only used when you ask for it; btrn never falls back to plaintext on its own. |
+| `--print` | Print plain text and exit instead of opening the screens (see below). |
 
-Without `--interactive`, btrn prints and exits instead (handy for
-testing a server):
+With no options, btrn opens the newsgroup selector. This is the normal
+way to read news, and it needs a terminal: run without one, btrn stops
+and suggests `--print`.
+
+With `--print`, btrn prints and exits instead (handy for testing a server
+or for scripts):
 
 | Command | Prints |
 | --- | --- |
-| `btrn` | Every group on the server |
-| `btrn --group comp.test` | The group's threads with unread/total counts and subjects |
-| `btrn --group comp.test --flat` | Article numbers and subjects, one per line |
-| `btrn --group comp.test --article 12345` | One article as plain text (and marks it read) |
-| `btrn --group comp.test --thread-root 12345` | The first unread article of the thread rooted at 12345 |
+| `btrn --print` | Every group on the server |
+| `btrn --print --group comp.test` | The group's threads with unread/total counts and subjects |
+| `btrn --print --group comp.test --flat` | Article numbers and subjects, one per line |
+| `btrn --print --group comp.test --article 12345` | One article as plain text (and marks it read) |
+| `btrn --print --group comp.test --thread-root 12345` | The first unread article of the thread rooted at 12345 |
+
+`--article`, `--thread-root`, and `--flat` work only with `--print`.
 
 For example:
 
 ```sh
-cargo run -- news.example.net --plaintext --group comp.test
+cargo run -- news.example.net --plaintext --print --group comp.test
 ```
 
 ## Devcontainer
