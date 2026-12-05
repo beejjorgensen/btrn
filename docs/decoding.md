@@ -28,6 +28,9 @@ encoded display headers, quoted-printable and base64 transfer encodings, and
 recognized character sets. It returns typed diagnostics for malformed or
 unsupported content rather than silently treating it as successfully decoded.
 The raw article remains unchanged; callers choose how to report decoder issues.
+Multipart boundary lines may end in spaces or tabs. A multipart body that ends
+without its closing boundary still offers the parts that arrived, with a
+`MalformedMultipart` diagnostic.
 A `=?` that does not begin a well-formed encoded word, or an encoded word
 that cannot be decoded, is kept as literal text with a `MalformedEncodedWord`
 diagnostic, and decoding continues with any later encoded words in the

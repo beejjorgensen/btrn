@@ -111,10 +111,14 @@ fn decode_entity(
             issues.push(DecodeIssue::MalformedMultipart);
             return None;
         };
-        let Some(parts) = split_multipart(body, boundary.as_bytes()) else {
+        let Some((parts, closed)) = split_multipart(body, boundary.as_bytes()) else {
             issues.push(DecodeIssue::MalformedMultipart);
             return None;
         };
+        if !closed {
+            // Truncated: still offer the parts that did arrive.
+            issues.push(DecodeIssue::MalformedMultipart);
+        }
         for part in parts {
             let Some((part_headers, part_body)) = split_entity(&part) else {
                 issues.push(DecodeIssue::MalformedMultipart);
@@ -435,7 +439,12 @@ fn split_entity(entity: &[u8]) -> Option<(Vec<HeaderField>, Vec<u8>)> {
     Some((headers, body))
 }
 
-fn split_multipart(body: &[u8], boundary: &[u8]) -> Option<Vec<Vec<u8>>> {
+/// The parts between `--boundary` lines, and whether the closing
+/// `--boundary--` line was found. A body that ends without it still yields
+/// the parts seen so far, so a truncated article keeps its complete parts.
+/// Boundary lines may end in spaces or tabs (RFC 2046 transport padding).
+/// `None` when the boundary is unusable or never appears.
+fn split_multipart(body: &[u8], boundary: &[u8]) -> Option<(Vec<Vec<u8>>, bool)> {
     if boundary.is_empty() || boundary.iter().any(|byte| *byte == b'\r' || *byte == b'\n') {
         return None;
     }
@@ -448,12 +457,13 @@ fn split_multipart(body: &[u8], boundary: &[u8]) -> Option<Vec<Vec<u8>>> {
     let closing_marker = [marker.as_slice(), b"--"].concat();
     for line in body.split(|byte| *byte == b'\n') {
         let line = trim_cr(line);
-        if line == marker || line == closing_marker {
+        let delimiter = trim_transport_padding(line);
+        if delimiter == marker || delimiter == closing_marker {
             if let Some((part, _)) = current.take() {
                 parts.push(part);
             }
-            if line == closing_marker {
-                return Some(parts);
+            if delimiter == closing_marker {
+                return Some((parts, true));
             }
             current = Some((Vec::new(), false));
         } else if let Some((part, has_lines)) = current.as_mut() {
@@ -464,7 +474,17 @@ fn split_multipart(body: &[u8], boundary: &[u8]) -> Option<Vec<Vec<u8>>> {
             *has_lines = true;
         }
     }
-    None
+    let (part, _) = current?;
+    parts.push(part);
+    Some((parts, false))
+}
+
+fn trim_transport_padding(line: &[u8]) -> &[u8] {
+    let end = line
+        .iter()
+        .rposition(|byte| *byte != b' ' && *byte != b'\t')
+        .map_or(0, |index| index + 1);
+    &line[..end]
 }
 
 fn parse_content_type(value: &[u8]) -> (String, std::collections::BTreeMap<String, String>) {
@@ -788,6 +808,40 @@ mod tests {
         ));
         assert_eq!(decoded.body, "no headers here");
         assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+    }
+
+    #[test]
+    fn boundary_lines_may_end_in_spaces_or_tabs() {
+        let decoded = decode_article(&article(
+            &[(b"Content-Type", b"multipart/mixed; boundary=\"b\"")],
+            b"--b \t\r\nContent-Type: text/plain\r\n\r\npadded\r\n--b-- \r\nepilogue",
+        ));
+        assert_eq!(decoded.body, "padded");
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+    }
+
+    #[test]
+    fn a_multipart_without_its_closing_boundary_keeps_the_parts_that_arrived() {
+        let decoded = decode_article(&article(
+            &[(b"Content-Type", b"multipart/mixed; boundary=\"b\"")],
+            b"--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n--b\r\nContent-Type: image/png\r\n\r\nxyz",
+        ));
+        assert_eq!(decoded.body, "hello");
+        assert_eq!(decoded.issues, [DecodeIssue::MalformedMultipart]);
+
+        let truncated_in_text = decode_article(&article(
+            &[(b"Content-Type", b"multipart/mixed; boundary=\"b\"")],
+            b"--b\r\n\r\npartial text",
+        ));
+        assert_eq!(truncated_in_text.body, "partial text");
+        assert_eq!(truncated_in_text.issues, [DecodeIssue::MalformedMultipart]);
+
+        let no_boundary_line = decode_article(&article(
+            &[(b"Content-Type", b"multipart/mixed; boundary=\"b\"")],
+            b"just text",
+        ));
+        assert_eq!(no_boundary_line.body, "");
+        assert_eq!(no_boundary_line.issues, [DecodeIssue::MalformedMultipart]);
     }
 
     #[test]

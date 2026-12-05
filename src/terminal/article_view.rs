@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(
             shown(
                 &[("Content-Type", "multipart/mixed; boundary=b")],
-                "--b\n\ntruncated"
+                "no boundary line"
             ),
             ["[Cannot show the body: malformed multipart article]"]
         );
