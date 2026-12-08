@@ -282,6 +282,15 @@ pub enum ReaderScreen {
     Article,
 }
 
+/// What the next key answers: an ordinary command, the catch-up question
+/// that `c` asks, or the key after `_` in the article view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReaderMode {
+    Normal,
+    CatchUpQuestion,
+    Prefix,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderState {
     pub threads: ThreadList,
@@ -308,6 +317,7 @@ pub struct ReaderState {
     header_mode: HeaderMode,
     /// The configured `text_width` that article bodies wrap at.
     text_width: usize,
+    mode: ReaderMode,
 }
 
 /// A move through the thread window's graph from the current article.
@@ -406,7 +416,33 @@ impl ReaderState {
             status: StatusLine::default(),
             header_mode: HeaderMode::Filtered,
             text_width,
+            mode: ReaderMode::Normal,
         }
+    }
+
+    pub(crate) fn mode(&self) -> ReaderMode {
+        self.mode
+    }
+
+    /// Starts asking the catch-up question; the next keys go to
+    /// [`answer_catch_up`](Self::answer_catch_up).
+    pub(crate) fn begin_catch_up(&mut self) {
+        self.mode = ReaderMode::CatchUpQuestion;
+    }
+
+    /// Starts waiting for the key after `_`, which goes to
+    /// [`answer_prefix`](Self::answer_prefix). Only an article prompt can
+    /// take `_`: returns it and whether it is the end-of-article prompt, or
+    /// `None` and stays in the current mode when no article is shown.
+    pub(crate) fn begin_prefix(
+        &mut self,
+        state: &SessionState,
+        width: u16,
+        height: u16,
+    ) -> Option<(String, bool)> {
+        let prompt = self.current_prompt(state, width, height)?;
+        self.mode = ReaderMode::Prefix;
+        Some(prompt)
     }
 
     /// Shows `text` on the thread selector's status line until the next
@@ -812,6 +848,18 @@ impl ReaderState {
         state: &mut SessionState,
         answer: ConfirmOperation,
     ) -> Result<CatchUpStep, ReaderStateError> {
+        let step = self.catch_up_step(state, answer)?;
+        if step != CatchUpStep::Ask {
+            self.mode = ReaderMode::Normal;
+        }
+        Ok(step)
+    }
+
+    fn catch_up_step(
+        &mut self,
+        state: &mut SessionState,
+        answer: ConfirmOperation,
+    ) -> Result<CatchUpStep, ReaderStateError> {
         match answer {
             ConfirmOperation::Yes => {
                 state
@@ -838,6 +886,14 @@ impl ReaderState {
         state: &SessionState,
         answer: PrefixOperation,
     ) -> PrefixStep {
+        let step = self.prefix_step(state, answer);
+        if step != PrefixStep::Wait {
+            self.mode = ReaderMode::Normal;
+        }
+        step
+    }
+
+    fn prefix_step(&mut self, state: &SessionState, answer: PrefixOperation) -> PrefixStep {
         match answer {
             PrefixOperation::ThreadSelector => {
                 self.close_article(state);
@@ -1087,9 +1143,6 @@ pub(crate) fn run_interactive_in_session(
     // Space or Return moved the article forward from this top row: the
     // redraw may scroll the screen instead of rendering it again.
     let mut scroll_from: Option<usize> = None;
-    let mut asking_catch_up = false;
-    // `_` was typed in the article view and the next key is awaited.
-    let mut pending_prefix = false;
     loop {
         if redraw {
             let scroll_from = scroll_from.take();
@@ -1178,16 +1231,21 @@ pub(crate) fn run_interactive_in_session(
                     reader_state.article_top = top;
                 }
             }
-            if asking_catch_up {
-                let (width, height) = terminal::size()?;
-                let row = question_row(&reader_state, state, height);
-                let question = catch_up_question(&reader_state.threads.group_name);
-                write_question(&mut terminal.output, row, &question, width)?;
-            }
-            if pending_prefix {
-                let (width, height) = terminal::size()?;
-                if let Some((prompt, at_end)) = reader_state.current_prompt(state, width, height) {
-                    write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_", width)?;
+            match reader_state.mode() {
+                ReaderMode::Normal => {}
+                ReaderMode::CatchUpQuestion => {
+                    let (width, height) = terminal::size()?;
+                    let row = question_row(&reader_state, state, height);
+                    let question = catch_up_question(&reader_state.threads.group_name);
+                    write_question(&mut terminal.output, row, &question, width)?;
+                }
+                ReaderMode::Prefix => {
+                    let (width, height) = terminal::size()?;
+                    if let Some((prompt, at_end)) =
+                        reader_state.current_prompt(state, width, height)
+                    {
+                        write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_", width)?;
+                    }
                 }
             }
             redraw = false;
@@ -1211,21 +1269,18 @@ pub(crate) fn run_interactive_in_session(
             let (width, height) = terminal::size()?;
             selector::erase_status(&mut terminal.output, width, height)?;
         }
-        if asking_catch_up {
+        if reader_state.mode() == ReaderMode::CatchUpQuestion {
             match reader_state
                 .answer_catch_up(state, confirm_operation_for_key(key))
                 .map_err(ReaderError::State)?
             {
                 CatchUpStep::Ask => {}
-                CatchUpStep::Resume => {
-                    asking_catch_up = false;
-                    redraw = true;
-                }
+                CatchUpStep::Resume => redraw = true,
                 CatchUpStep::Exit(exit) => return Ok(exit),
             }
             continue;
         }
-        if pending_prefix {
+        if reader_state.mode() == ReaderMode::Prefix {
             let answer = prefix_operation_for_key(key);
             if answer == PrefixOperation::ThreadSelector {
                 // Show the `t` before the thread selector replaces the page.
@@ -1236,10 +1291,7 @@ pub(crate) fn run_interactive_in_session(
             }
             match reader_state.answer_prefix(state, answer) {
                 PrefixStep::Wait => {}
-                PrefixStep::Resume | PrefixStep::ThreadSelector => {
-                    pending_prefix = false;
-                    redraw = true;
-                }
+                PrefixStep::Resume | PrefixStep::ThreadSelector => redraw = true,
                 PrefixStep::Exit(exit) => return Ok(exit),
             }
             continue;
@@ -1434,13 +1486,12 @@ pub(crate) fn run_interactive_in_session(
                 let row = question_row(&reader_state, state, height);
                 let question = catch_up_question(&reader_state.threads.group_name);
                 write_question(&mut terminal.output, row, &question, width)?;
-                asking_catch_up = true;
+                reader_state.begin_catch_up();
             }
             ReaderOperation::BeginPrefix => {
                 let (width, height) = terminal::size()?;
-                if let Some((prompt, at_end)) = reader_state.current_prompt(state, width, height) {
+                if let Some((prompt, at_end)) = reader_state.begin_prefix(state, width, height) {
                     write_prefix_prompt(&mut terminal.output, &prompt, at_end, "_", width)?;
-                    pending_prefix = true;
                 }
             }
             ReaderOperation::Ignore => {}
@@ -1981,28 +2032,36 @@ mod tests {
         reader.set_current_article(10, decoded_body("body"));
         let before = data.clone();
 
-        // Waiting and cancelling keep the article as it was.
+        // Waiting keeps the prefix; cancelling ends it with the article as
+        // it was.
+        assert!(reader.begin_prefix(&data, 80, 24).is_some());
         assert_eq!(
             reader.answer_prefix(&data, PrefixOperation::Ignore),
             PrefixStep::Wait
         );
+        assert_eq!(reader.mode(), ReaderMode::Prefix);
         assert_eq!(
             reader.answer_prefix(&data, PrefixOperation::Cancel),
             PrefixStep::Resume
         );
+        assert_eq!(reader.mode(), ReaderMode::Normal);
         assert_eq!(reader.screen(), ReaderScreen::Article);
         assert_eq!(reader.selected_article_number(), Some(10));
+        assert!(reader.begin_prefix(&data, 80, 24).is_some());
         assert_eq!(
             reader.answer_prefix(&data, PrefixOperation::Quit),
             PrefixStep::Exit(ReaderExit::QuitApplication)
         );
+        assert_eq!(reader.mode(), ReaderMode::Normal);
         assert_eq!(data, before);
 
         // Both threads still have unread articles: both stay marked.
+        assert!(reader.begin_prefix(&data, 80, 24).is_some());
         assert_eq!(
             reader.answer_prefix(&data, PrefixOperation::ThreadSelector),
             PrefixStep::ThreadSelector
         );
+        assert_eq!(reader.mode(), ReaderMode::Normal);
         assert_eq!(reader.screen(), ReaderScreen::Threads);
         assert_eq!(reader.marked_threads, BTreeSet::from([10, 1]));
         assert_eq!(data, before);
@@ -3086,12 +3145,14 @@ mod tests {
             let answer = confirm_operation_for_key(key(code));
             for (origin, before) in catch_up_origins(&data) {
                 let mut reader = before.clone();
+                reader.begin_catch_up();
                 let mut after = data.clone();
                 assert_eq!(
                     reader.answer_catch_up(&mut after, answer),
                     Ok(CatchUpStep::Resume),
                     "{origin} {code:?}"
                 );
+                assert_eq!(reader.mode(), ReaderMode::Normal, "{origin}");
                 assert_eq!(after, data, "{origin}");
                 if origin == "threads" {
                     // Same page, same marks: the selector exactly as it was.
@@ -3113,7 +3174,8 @@ mod tests {
     #[test]
     fn other_keys_keep_the_catch_up_question_and_ctrl_c_quits() {
         let data = thread_session();
-        for (origin, before) in catch_up_origins(&data) {
+        for (origin, mut before) in catch_up_origins(&data) {
+            before.begin_catch_up();
             for code in [
                 KeyCode::Char('Y'),
                 KeyCode::Char('N'),
@@ -3139,7 +3201,57 @@ mod tests {
                 reader.answer_catch_up(&mut after, confirm_operation_for_key(control_c)),
                 Ok(CatchUpStep::Exit(ReaderExit::QuitApplication))
             );
+            assert_eq!(reader.mode(), ReaderMode::Normal);
             assert_eq!(after, data);
+        }
+    }
+
+    #[test]
+    fn catch_up_question_starts_on_every_origin_and_yes_ends_it() {
+        let data = thread_session();
+        for (origin, mut reader) in catch_up_origins(&data) {
+            assert_eq!(reader.mode(), ReaderMode::Normal, "{origin}");
+            reader.begin_catch_up();
+            assert_eq!(reader.mode(), ReaderMode::CatchUpQuestion, "{origin}");
+            let mut after = data.clone();
+            assert_eq!(
+                reader.answer_catch_up(&mut after, ConfirmOperation::Yes),
+                Ok(CatchUpStep::Exit(ReaderExit::GroupRead)),
+                "{origin}"
+            );
+            assert_eq!(reader.mode(), ReaderMode::Normal, "{origin}");
+        }
+    }
+
+    #[test]
+    fn underscore_waits_only_at_an_article_prompt() {
+        let data = thread_session();
+        let mut reader = reader_for(&data);
+        assert_eq!(reader.begin_prefix(&data, 80, 24), None);
+        assert_eq!(reader.mode(), ReaderMode::Normal);
+
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("body"));
+        let prompt = reader.current_prompt(&data, 80, 24);
+        assert!(prompt.is_some());
+        assert_eq!(reader.begin_prefix(&data, 80, 24), prompt);
+        assert_eq!(reader.mode(), ReaderMode::Prefix);
+    }
+
+    #[test]
+    fn a_resize_keeps_the_question_or_prefix_waiting() {
+        let data = thread_session();
+        for (origin, mut reader) in catch_up_origins(&data) {
+            reader.begin_catch_up();
+            let pages = thread_pages(&reader.threads, &data, 6);
+            reader.fit_thread_cursor(&pages);
+            assert_eq!(reader.mode(), ReaderMode::CatchUpQuestion, "{origin}");
+            if reader.screen() == ReaderScreen::Article {
+                reader.mode = ReaderMode::Normal;
+                assert!(reader.begin_prefix(&data, 80, 24).is_some());
+                reader.fit_thread_cursor(&pages);
+                assert_eq!(reader.mode(), ReaderMode::Prefix, "{origin}");
+            }
         }
     }
 
