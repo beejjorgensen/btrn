@@ -11,6 +11,7 @@ use crossterm::{
     terminal::{Clear, ClearType},
 };
 use std::io::{self, Write};
+use std::ops::Range;
 
 const DISPLAYED_HEADERS: [&str; 3] = ["From", "Subject", "Date"];
 const TAB_STOP: usize = 8;
@@ -172,25 +173,32 @@ impl ArticleLayout {
         usize::from(height).saturating_sub(1).max(1)
     }
 
-    pub fn page_count(&self, height: u16) -> usize {
-        self.rows.len().div_ceil(Self::rows_per_page(height)).max(1)
+    /// The highest top row: the one that shows the final screenful, so the
+    /// last screen is always full and keeps the prompt on the bottom row.
+    pub fn max_top(&self, height: u16) -> usize {
+        self.rows.len().saturating_sub(Self::rows_per_page(height))
     }
 
-    /// The rows shown on `page` and how many rows have been shown through it.
-    /// Each page scrolls by the rows it adds, so a short last page still shows
-    /// a full screen ending at the last row, keeping the prompt at the bottom.
-    fn page_rows(&self, page: usize, height: u16) -> (&[String], usize) {
-        let (start, end) = self.page_range(page, height);
-        (&self.rows[start..end], end)
+    /// The display rows shown with row `top` at the top of the screen,
+    /// clamped to `max_top`.
+    fn view_range(&self, top: usize, height: u16) -> Range<usize> {
+        let start = top.min(self.max_top(height));
+        start..(start + Self::rows_per_page(height)).min(self.rows.len())
     }
 
-    fn page_range(&self, page: usize, height: u16) -> (usize, usize) {
-        let per_page = Self::rows_per_page(height);
-        let end = page
-            .saturating_add(1)
-            .saturating_mul(per_page)
-            .min(self.rows.len());
-        (end.saturating_sub(per_page), end)
+    /// The rows a forward move from top row `from_top` to `to_top` reveals
+    /// below the old screen, or `None` when the move reveals nothing, goes
+    /// backward, or passes more than a screenful, which need a full render.
+    pub fn scrolled_rows(
+        &self,
+        from_top: usize,
+        to_top: usize,
+        height: u16,
+    ) -> Option<Range<usize>> {
+        let old = self.view_range(from_top, height);
+        let new = self.view_range(to_top, height);
+        let added = new.start.checked_sub(old.start)?;
+        (added > 0 && added <= Self::rows_per_page(height)).then_some(old.end..new.end)
     }
 }
 
@@ -388,14 +396,15 @@ pub fn top_line(context: &ArticleViewContext<'_>) -> String {
     line
 }
 
+/// The prompt below the screen whose top display row is `top`.
 pub fn prompt_line(
     context: &ArticleViewContext<'_>,
     layout: &ArticleLayout,
-    page: usize,
+    top: usize,
     height: u16,
 ) -> String {
-    if !is_last_page(layout, page, height) {
-        let (_, shown_through) = layout.page_rows(page, height);
+    if !shows_last_row(layout, top, height) {
+        let shown_through = layout.view_range(top, height).end;
         let percent = shown_through.saturating_mul(100) / layout.rows.len();
         format!("--MORE--({percent}%)")
     } else {
@@ -406,11 +415,11 @@ pub fn prompt_line(
     }
 }
 
-/// Whether `page` shows the article's last row, so its prompt is the
-/// end-of-article prompt rather than `--MORE--`.
-pub fn is_last_page(layout: &ArticleLayout, page: usize, height: u16) -> bool {
-    let (_, shown_through) = layout.page_rows(page, height);
-    shown_through >= layout.rows.len()
+/// Whether the screen whose top display row is `top` shows the article's
+/// last row, so its prompt is the end-of-article prompt rather than
+/// `--MORE--`.
+pub fn shows_last_row(layout: &ArticleLayout, top: usize, height: u16) -> bool {
+    layout.view_range(top, height).end >= layout.rows.len()
 }
 
 /// Rewrites the prompt line the cursor is on with the keys `typed` so far
@@ -439,32 +448,74 @@ pub fn write_prefix_prompt(
     output.flush()
 }
 
-/// Renders one page of the article view. Pages past the end are clamped to the
-/// last page.
+/// Renders the screen of the article view whose top display row is `top`,
+/// clamped to [`ArticleLayout::max_top`].
 pub fn render_article_page(
     output: &mut impl Write,
     context: &ArticleViewContext<'_>,
     layout: &ArticleLayout,
-    page: usize,
+    top: usize,
     width: u16,
     height: u16,
 ) -> io::Result<()> {
-    let page = page.min(layout.page_count(height) - 1);
     queue!(output, Clear(ClearType::All), MoveTo(0, 0))?;
-    let (start, end) = layout.page_range(page, height);
-    for (index, row) in layout.rows[start..end].iter().enumerate() {
-        output.write_all(row.as_bytes())?;
-        if let Some(hierarchy) = layout.hierarchy.get(start + index) {
-            let column = usize::from(width).saturating_sub(HIERARCHY_WIDTH);
-            let padding = column.saturating_sub(wrap::text_width(row));
-            output.write_all(" ".repeat(padding).as_bytes())?;
-            write_hierarchy_row(output, hierarchy)?;
-        }
-        output.write_all(b"\r\n")?;
+    for index in layout.view_range(top, height) {
+        write_display_row(output, layout, index, width)?;
     }
+    write_prompt(output, context, layout, top, width, height)
+}
+
+/// Scrolls the article view forward without redrawing it: replaces the
+/// prompt with display rows `rows` (from [`ArticleLayout::scrolled_rows`]),
+/// letting the terminal scroll, then writes the prompt for top row `top`.
+/// The cursor must be on the prompt line at the bottom of a full screen,
+/// as it always is at `--MORE--`.
+pub fn scroll_article_view(
+    output: &mut impl Write,
+    context: &ArticleViewContext<'_>,
+    layout: &ArticleLayout,
+    rows: Range<usize>,
+    top: usize,
+    width: u16,
+    height: u16,
+) -> io::Result<()> {
+    queue!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+    for index in rows {
+        write_display_row(output, layout, index, width)?;
+    }
+    write_prompt(output, context, layout, top, width, height)
+}
+
+/// Writes display row `index`, with its thread-window row on the right when
+/// it has one, and ends the line.
+fn write_display_row(
+    output: &mut impl Write,
+    layout: &ArticleLayout,
+    index: usize,
+    width: u16,
+) -> io::Result<()> {
+    let row = &layout.rows[index];
+    output.write_all(row.as_bytes())?;
+    if let Some(hierarchy) = layout.hierarchy.get(index) {
+        let column = usize::from(width).saturating_sub(HIERARCHY_WIDTH);
+        let padding = column.saturating_sub(wrap::text_width(row));
+        output.write_all(" ".repeat(padding).as_bytes())?;
+        write_hierarchy_row(output, hierarchy)?;
+    }
+    output.write_all(b"\r\n")
+}
+
+fn write_prompt(
+    output: &mut impl Write,
+    context: &ArticleViewContext<'_>,
+    layout: &ArticleLayout,
+    top: usize,
+    width: u16,
+    height: u16,
+) -> io::Result<()> {
     selector::write_line(
         output,
-        &prompt_line(context, layout, page, height),
+        &prompt_line(context, layout, top, height),
         false,
         width,
         true,
@@ -855,17 +906,34 @@ mod tests {
     }
 
     #[test]
-    fn pages_divide_the_whole_display_by_rows_above_the_prompt() {
+    fn the_top_row_stops_at_the_final_screenful_above_the_prompt() {
+        // 14 display rows.
         let layout = numbered_layout();
         assert_eq!(ArticleLayout::rows_per_page(10), 9);
-        assert_eq!(layout.page_count(10), 2);
-        assert_eq!(layout.page_count(15), 1);
-        assert_eq!(layout.page_count(14), 2);
-        // A screen with no room above the prompt still shows one row per page.
+        assert_eq!(layout.max_top(10), 5);
+        assert_eq!(layout.max_top(15), 0);
+        assert_eq!(layout.max_top(14), 1);
+        // A screen with no room above the prompt still shows one row.
         assert_eq!(ArticleLayout::rows_per_page(1), 1);
-        assert_eq!(layout.page_count(1), 14);
+        assert_eq!(layout.max_top(1), 13);
         let empty = ArticleLayout::new(&context("comp.test"), &article(&[], ""), 80);
-        assert_eq!(empty.page_count(10), 1);
+        assert_eq!(empty.max_top(10), 0);
+    }
+
+    #[test]
+    fn scrolled_rows_are_the_rows_a_forward_move_reveals() {
+        // 14 display rows, 9 on a screen, so the top row stops at 5.
+        let layout = numbered_layout();
+        assert_eq!(layout.scrolled_rows(0, 1, 10), Some(9..10));
+        assert_eq!(layout.scrolled_rows(0, 9, 10), Some(9..14));
+        assert_eq!(layout.scrolled_rows(2, 5, 10), Some(11..14));
+        // Exactly a screenful still scrolls.
+        let long = ArticleLayout::new(&context("comp.test"), &article(&[], &numbered_body(40)), 80);
+        assert_eq!(long.scrolled_rows(0, 9, 10), Some(9..18));
+        // Nothing revealed, backward, or more than a screenful: full render.
+        assert_eq!(layout.scrolled_rows(5, 6, 10), None);
+        assert_eq!(layout.scrolled_rows(3, 1, 10), None);
+        assert_eq!(long.scrolled_rows(0, 10, 10), None);
     }
 
     #[test]
@@ -1028,9 +1096,10 @@ mod tests {
         let layout = numbered_layout();
         let context = context("comp.test");
         assert_eq!(prompt_line(&context, &layout, 0, 6), "--MORE--(35%)");
-        assert_eq!(prompt_line(&context, &layout, 1, 6), "--MORE--(71%)");
+        assert_eq!(prompt_line(&context, &layout, 1, 6), "--MORE--(42%)");
+        assert_eq!(prompt_line(&context, &layout, 5, 6), "--MORE--(71%)");
         assert_eq!(
-            prompt_line(&context, &layout, 2, 6),
+            prompt_line(&context, &layout, 9, 6),
             "End of art 9 (of 42) [npq]"
         );
     }
@@ -1039,11 +1108,11 @@ mod tests {
     fn last_page_agrees_with_the_prompt() {
         let layout = numbered_layout();
         let context = context("comp.test");
-        for page in 0..4 {
+        for top in 0..12 {
             assert_eq!(
-                is_last_page(&layout, page, 6),
-                prompt_line(&context, &layout, page, 6).starts_with("End of art"),
-                "page {page}"
+                shows_last_row(&layout, top, 6),
+                prompt_line(&context, &layout, top, 6).starts_with("End of art"),
+                "top {top}"
             );
         }
     }
@@ -1088,7 +1157,7 @@ mod tests {
         assert!(text.contains("--MORE--(64%)"));
 
         let mut output = Vec::new();
-        render_article_page(&mut output, &context("comp.test"), &layout, 1, 80, 10).unwrap();
+        render_article_page(&mut output, &context("comp.test"), &layout, 5, 80, 10).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(!text.contains("comp.test #9"));
         assert!(!text.contains("Subject:"));
@@ -1104,10 +1173,75 @@ mod tests {
     }
 
     #[test]
-    fn short_last_page_still_fills_the_screen_with_the_prompt_on_the_bottom_row() {
+    fn a_top_row_of_one_scrolls_the_top_line_away_and_shows_one_more_row() {
         let layout = numbered_layout();
         let mut output = Vec::new();
         render_article_page(&mut output, &context("comp.test"), &layout, 1, 80, 10).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(!text.contains("comp.test #9"));
+        assert!(text.starts_with("\u{1b}[2J\u{1b}[1;1HSubject: s\r\n"));
+        assert!(text.contains("line 6\r\n"));
+        assert!(!text.contains("line 7"));
+    }
+
+    #[test]
+    fn scrolling_replaces_the_prompt_with_new_rows_then_writes_the_prompt() {
+        let layout = numbered_layout();
+        let rows = layout.scrolled_rows(0, 1, 10).unwrap();
+        let mut output = Vec::new();
+        scroll_article_view(&mut output, &context("comp.test"), &layout, rows, 1, 80, 10).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        // No full-screen clear: only the prompt line is cleared.
+        assert!(!text.contains("\u{1b}[2J"));
+        assert!(text.starts_with("\u{1b}[1G\u{1b}[2Kline 6\r\n"), "{text:?}");
+        assert!(text.contains("--MORE--(71%)"));
+
+        // Scrolling onto the final screenful writes the end prompt.
+        let rows = layout.scrolled_rows(1, 9, 10).unwrap();
+        let mut output = Vec::new();
+        scroll_article_view(&mut output, &context("comp.test"), &layout, rows, 9, 80, 10).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("line 7\r\nline 8\r\nline 9\r\nline 10\r\n"));
+        assert!(text.contains("End of art 9 (of 42) [npq]"));
+    }
+
+    #[test]
+    fn scrolling_writes_the_thread_window_beside_a_revealed_row() {
+        // A screen with one row above the prompt shows the window's second
+        // row only after a scroll, which must draw it as a full render does.
+        let layout = hierarchy_layout(&article(&[("Subject", "s")], &numbered_body(20)), 80);
+        assert!(layout.hierarchy.len() > 1);
+        let rows = layout.scrolled_rows(0, 1, 2).unwrap();
+        assert_eq!(rows, 1..2);
+        let mut scrolled = Vec::new();
+        scroll_article_view(
+            &mut scrolled,
+            &context("comp.test"),
+            &layout,
+            rows,
+            1,
+            80,
+            2,
+        )
+        .unwrap();
+        let mut full = Vec::new();
+        render_article_page(&mut full, &context("comp.test"), &layout, 1, 80, 2).unwrap();
+        let scrolled = String::from_utf8(scrolled).unwrap();
+        let full = String::from_utf8(full).unwrap();
+        let revealed = scrolled.trim_start_matches("\u{1b}[1G\u{1b}[2K");
+        let row = revealed.split("\r\n").next().unwrap();
+        assert!(full.contains(&format!("{row}\r\n")), "{row:?}");
+        assert!(
+            row.len() > 60,
+            "the window is drawn beside the row: {row:?}"
+        );
+    }
+
+    #[test]
+    fn short_last_page_still_fills_the_screen_with_the_prompt_on_the_bottom_row() {
+        let layout = numbered_layout();
+        let mut output = Vec::new();
+        render_article_page(&mut output, &context("comp.test"), &layout, 5, 80, 10).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert_eq!(text.matches("\r\n").count(), 9);
         assert!(text.ends_with("End of art 9 (of 42) [npq]\u{1b}[0m"));
@@ -1406,8 +1540,8 @@ mod tests {
                 "line 2",
             ]
         );
-        assert_eq!(layout.page_count(11), 1);
-        assert_eq!(layout.page_count(10), 2);
+        assert_eq!(layout.max_top(11), 0);
+        assert_eq!(layout.max_top(10), 1);
     }
 
     #[test]
@@ -1470,7 +1604,7 @@ mod tests {
     fn the_window_scrolls_away_with_the_headers() {
         let layout = hierarchy_layout(&article(&[("Subject", "s")], &numbered_body(20)), 80);
         let mut output = Vec::new();
-        render_article_page(&mut output, &context("comp.test"), &layout, 1, 80, 10).unwrap();
+        render_article_page(&mut output, &context("comp.test"), &layout, 9, 80, 10).unwrap();
         let plain = strip_escapes(&String::from_utf8(output).unwrap());
         assert!(!plain.contains("+-"));
         assert!(!plain.contains("\\-"));

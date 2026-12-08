@@ -11,8 +11,8 @@ use crate::state::thread_hierarchy::{build_hierarchy, HierarchyGrid};
 use crate::state::thread_list::ThreadList;
 use crate::state::{LoadedArticle, SessionState, StateError};
 use crate::terminal::article_view::{
-    is_last_page, present_article, prompt_line, render_article_page, write_prefix_prompt,
-    ArticleLayout, ArticleViewContext, HeaderMode,
+    present_article, prompt_line, render_article_page, scroll_article_view, shows_last_row,
+    write_prefix_prompt, ArticleLayout, ArticleViewContext, HeaderMode,
 };
 use crate::terminal::group_command::{confirm_operation_for_key, ConfirmOperation};
 use crate::terminal::posting::{run_post, run_unquoted_post, PostKind, PostingExit};
@@ -57,7 +57,12 @@ pub enum ReaderOperation {
     /// marked.
     StartMarkedThreads,
     CloseArticle,
+    /// Space in the article view: scroll a screenful, or at the
+    /// end-of-article prompt show the next unread article.
     NextArticle,
+    /// Return in the article view: scroll one row at `--MORE--`; ignored at
+    /// the end-of-article prompt.
+    NextLine,
     NextUnreadArticle,
     PreviousUnreadArticle,
     /// `F`: post a followup that quotes the article.
@@ -166,6 +171,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Threads, KeyCode::Char(' ')) => ReaderOperation::StartSelectedThreads,
         (ReaderScreen::Threads, KeyCode::Enter) => ReaderOperation::StartMarkedThreads,
         (ReaderScreen::Article, KeyCode::Char(' ')) => ReaderOperation::NextArticle,
+        (ReaderScreen::Article, KeyCode::Enter) => ReaderOperation::NextLine,
         (ReaderScreen::Article, KeyCode::Char('n')) => ReaderOperation::NextUnreadArticle,
         (ReaderScreen::Article, KeyCode::Char('p')) => ReaderOperation::PreviousUnreadArticle,
         (ReaderScreen::Article, KeyCode::Backspace) => ReaderOperation::CloseArticle,
@@ -286,7 +292,9 @@ pub struct ReaderState {
     reading_threads: Vec<u64>,
     reading_thread_index: usize,
     group_last_article: u64,
-    article_page: usize,
+    /// The article display row at the top of the screen. Rendering clamps it
+    /// to [`ArticleLayout::max_top`], so `usize::MAX` means the last screen.
+    article_top: usize,
     current_article: Option<CurrentArticle>,
     /// The article viewed before the current one, highlighted in the thread
     /// window.
@@ -391,7 +399,7 @@ impl ReaderState {
             reading_threads: Vec::new(),
             reading_thread_index: 0,
             group_last_article,
-            article_page: 0,
+            article_top: 0,
             current_article: None,
             previous_article: None,
             notice: None,
@@ -702,15 +710,24 @@ impl ReaderState {
         Ok(())
     }
 
-    /// Advances within the current article's pages. Returns false when already
-    /// on the last page.
-    fn next_article_page(&mut self, page_count: usize) -> bool {
-        if self.article_page + 1 < page_count {
-            self.article_page += 1;
-            true
-        } else {
-            false
+    /// Scrolls the article view forward by `rows` display rows, stopping at
+    /// top row `max_top`. Returns the top row before the move, or `None` when
+    /// the end-of-article prompt is already shown.
+    fn scroll_article(&mut self, rows: usize, max_top: usize) -> Option<usize> {
+        let from = self.article_top.min(max_top);
+        if from >= max_top {
+            return None;
         }
+        self.article_top = from.saturating_add(rows).min(max_top);
+        Some(from)
+    }
+
+    /// The current article's highest top row on a `width` by `height`
+    /// screen, or 0 when no article is shown.
+    fn article_max_top(&self, state: &SessionState, width: u16, height: u16) -> usize {
+        self.selected_article_number()
+            .and_then(|number| self.article_view(state, number, width))
+            .map_or(0, |(_, layout)| layout.max_top(height))
     }
 
     /// Unread articles in the group other than `article_number`.
@@ -757,9 +774,10 @@ impl ReaderState {
         Some((context, layout))
     }
 
-    /// Moves the article view to its last page; rendering clamps the index.
+    /// Moves the article view to its last screen; rendering clamps the top
+    /// row.
     fn show_last_article_page(&mut self) {
-        self.article_page = usize::MAX;
+        self.article_top = usize::MAX;
     }
 
     fn set_current_article(&mut self, article_number: u64, article: decoder::DecodedArticle) {
@@ -772,7 +790,7 @@ impl ReaderState {
             article_number,
             article,
         });
-        self.article_page = 0;
+        self.article_top = 0;
         self.header_mode = HeaderMode::Filtered;
     }
 
@@ -780,7 +798,7 @@ impl ReaderState {
     /// headers, as if just arrived, without refetching or changing read
     /// state.
     fn restart_article(&mut self, header_mode: HeaderMode) {
-        self.article_page = 0;
+        self.article_top = 0;
         self.header_mode = header_mode;
     }
 
@@ -851,10 +869,10 @@ impl ReaderState {
     ) -> Option<(String, bool)> {
         let number = self.selected_article_number()?;
         let (context, layout) = self.article_view(state, number, width)?;
-        let page = self.article_page;
+        let top = self.article_top;
         Some((
-            prompt_line(&context, &layout, page, height),
-            is_last_page(&layout, page, height),
+            prompt_line(&context, &layout, top, height),
+            shows_last_row(&layout, top, height),
         ))
     }
 
@@ -996,7 +1014,7 @@ impl ReaderState {
         self.article_navigation = None;
         self.current_article = None;
         self.previous_article = None;
-        self.article_page = 0;
+        self.article_top = 0;
         self.reading_threads.clear();
         self.reading_thread_index = 0;
         self.refresh_threads(state);
@@ -1076,11 +1094,15 @@ pub(crate) fn run_interactive_in_session(
 ) -> Result<ReaderExit, ReaderError> {
     let mut checkpoint = NewsrcCheckpoint::new(&state.newsrc);
     let mut redraw = true;
+    // Space or Return moved the article forward from this top row: the
+    // redraw may scroll the screen instead of rendering it again.
+    let mut scroll_from: Option<usize> = None;
     let mut asking_catch_up = false;
     // `_` was typed in the article view and the next key is awaited.
     let mut pending_prefix = false;
     loop {
         if redraw {
+            let scroll_from = scroll_from.take();
             match reader_state.screen() {
                 ReaderScreen::Threads => {
                     let (width, height) = terminal::size()?;
@@ -1125,8 +1147,21 @@ pub(crate) fn run_interactive_in_session(
                     let (context, layout) = reader_state
                         .article_view(state, article_number, width)
                         .expect("current article was cached");
-                    let page = reader_state.article_page.min(layout.page_count(height) - 1);
-                    if fresh {
+                    let top = reader_state.article_top.min(layout.max_top(height));
+                    let scrolled = scroll_from
+                        .filter(|_| !fresh)
+                        .and_then(|from| layout.scrolled_rows(from, top, height));
+                    if let Some(rows) = scrolled {
+                        scroll_article_view(
+                            &mut terminal.output,
+                            &context,
+                            &layout,
+                            rows,
+                            top,
+                            width,
+                            height,
+                        )?;
+                    } else if fresh {
                         present_article(
                             &mut terminal.output,
                             state,
@@ -1141,16 +1176,16 @@ pub(crate) fn run_interactive_in_session(
                             &mut terminal.output,
                             &context,
                             &layout,
-                            page,
+                            top,
                             width,
                             height,
                         )?;
                     }
                     if let Some(notice) = notice {
-                        let prompt = prompt_line(&context, &layout, page, height);
+                        let prompt = prompt_line(&context, &layout, top, height);
                         write_notice(&mut terminal.output, &prompt, notice, width)?;
                     }
-                    reader_state.article_page = page;
+                    reader_state.article_top = top;
                 }
             }
             if asking_catch_up {
@@ -1298,11 +1333,10 @@ pub(crate) fn run_interactive_in_session(
             }
             ReaderOperation::NextArticle => {
                 let (width, height) = terminal::size()?;
-                let page_count = reader_state
-                    .selected_article_number()
-                    .and_then(|number| reader_state.article_view(state, number, width))
-                    .map_or(1, |(_, layout)| layout.page_count(height));
-                if !reader_state.next_article_page(page_count) {
+                let max_top = reader_state.article_max_top(state, width, height);
+                scroll_from =
+                    reader_state.scroll_article(ArticleLayout::rows_per_page(height), max_top);
+                if scroll_from.is_none() {
                     reader_state
                         .advance_article(state)
                         .map_err(ReaderError::State)?;
@@ -1311,6 +1345,12 @@ pub(crate) fn run_interactive_in_session(
                     }
                 }
                 redraw = true;
+            }
+            ReaderOperation::NextLine => {
+                let (width, height) = terminal::size()?;
+                let max_top = reader_state.article_max_top(state, width, height);
+                scroll_from = reader_state.scroll_article(1, max_top);
+                redraw = scroll_from.is_some();
             }
             ReaderOperation::NextUnreadArticle => {
                 reader_state
@@ -1786,19 +1826,19 @@ mod tests {
         reader.marked_threads.insert(10);
         reader.start_reading(&data).unwrap();
         reader.set_current_article(10, decoded_body("a\nb\nc"));
-        assert!(reader.next_article_page(3));
+        assert_eq!(reader.scroll_article(3, 5), Some(0));
 
         reader.restart_article(HeaderMode::All);
-        assert_eq!(reader.article_page, 0);
+        assert_eq!(reader.article_top, 0);
         let (context, _) = reader.article_view(&data, 10, 80).unwrap();
         assert_eq!(context.header_mode, HeaderMode::All);
         // Restarting reuses the article in memory and marks nothing read.
         assert!(reader.cached_article(10).is_some());
         assert!(!data.is_read("comp.test", 10));
 
-        assert!(reader.next_article_page(3));
+        assert_eq!(reader.scroll_article(3, 5), Some(0));
         reader.restart_article(HeaderMode::Filtered);
-        assert_eq!(reader.article_page, 0);
+        assert_eq!(reader.article_top, 0);
         assert_eq!(reader.header_mode, HeaderMode::Filtered);
 
         // Verbose lasts only for the article it was asked for.
@@ -2039,14 +2079,14 @@ mod tests {
 
         // Leaving the posting screens, including `q` at the topic prompt,
         // returns to the same article's end-of-article prompt.
-        reader.article_page = 0;
+        reader.article_top = 0;
         reader.show_last_article_page();
         assert_eq!(reader.selected_article_number(), Some(10));
         assert!(reader.cached_article(10).is_some());
         let (_, layout) = reader.article_view(&data, 10, 80).unwrap();
         // A short screen, so the article has several pages.
-        assert!(!is_last_page(&layout, 0, 4));
-        assert!(is_last_page(&layout, reader.article_page, 4));
+        assert!(!shows_last_row(&layout, 0, 4));
+        assert!(shows_last_row(&layout, reader.article_top, 4));
     }
 
     #[test]
@@ -2109,9 +2149,9 @@ mod tests {
 
         // At the end-of-article prompt `j` changes nothing.
         let newsrc = data.newsrc.serialize();
-        let page = reader.article_page;
+        let top = reader.article_top;
         assert!(!reader.junk_article(&mut data, width, height).unwrap());
-        assert_eq!(reader.article_page, page);
+        assert_eq!(reader.article_top, top);
         assert_eq!(reader.selected_article_number(), Some(10));
         assert_eq!(data.newsrc.serialize(), newsrc);
     }
@@ -2128,7 +2168,7 @@ mod tests {
         assert!(reader.current_prompt(&data, 80, 24).unwrap().1);
         assert!(!reader.junk_article(&mut data, 80, 24).unwrap());
         assert!(!data.is_read(&group, 10));
-        assert_eq!(reader.article_page, 0);
+        assert_eq!(reader.article_top, 0);
     }
 
     #[test]
@@ -2160,18 +2200,65 @@ mod tests {
         assert_eq!(reader.selected_article_number(), Some(10));
         reader.set_current_article(10, decoded_body("a\nb\nc"));
 
-        assert!(reader.next_article_page(3));
-        assert_eq!(reader.article_page, 1);
-        assert!(reader.next_article_page(3));
-        assert!(!reader.next_article_page(3));
-        assert_eq!(reader.article_page, 2);
+        // A screenful of 3 rows at a time, stopping at the final screenful.
+        assert_eq!(reader.scroll_article(3, 5), Some(0));
+        assert_eq!(reader.article_top, 3);
+        assert_eq!(reader.scroll_article(3, 5), Some(3));
+        assert_eq!(reader.article_top, 5);
+        assert_eq!(reader.scroll_article(3, 5), None);
+        assert_eq!(reader.article_top, 5);
         assert_eq!(reader.selected_article_number(), Some(10));
 
         reader.advance_article(&data).unwrap();
         assert_eq!(reader.selected_article_number(), Some(11));
         assert_eq!(reader.cached_article(11), None);
         reader.set_current_article(11, decoded_body("x"));
-        assert_eq!(reader.article_page, 0);
+        assert_eq!(reader.article_top, 0);
+    }
+
+    #[test]
+    fn return_scrolls_one_row_until_the_end_of_article_prompt() {
+        let data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a\nb\nc\nd\ne\nf"));
+        let newsrc = data.newsrc.serialize();
+        let (width, height) = (80, 4);
+        let max_top = reader.article_max_top(&data, width, height);
+        assert!(max_top > 1);
+        for top in 0..max_top {
+            assert!(!reader.current_prompt(&data, width, height).unwrap().1);
+            assert_eq!(reader.scroll_article(1, max_top), Some(top));
+            assert_eq!(reader.article_top, top + 1);
+        }
+        let (prompt, at_end) = reader.current_prompt(&data, width, height).unwrap();
+        assert!(at_end);
+        assert!(prompt.starts_with("End of art 10"), "{prompt}");
+        // At the end-of-article prompt Return does nothing.
+        assert_eq!(reader.scroll_article(1, max_top), None);
+        assert_eq!(reader.article_top, max_top);
+        assert_eq!(reader.selected_article_number(), Some(10));
+        assert_eq!(data.newsrc.serialize(), newsrc);
+    }
+
+    #[test]
+    fn space_after_return_scrolls_a_screenful_from_the_scrolled_row() {
+        let data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        let body = (1..=40)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        reader.set_current_article(10, decoded_body(&body));
+        let (width, height) = (80, 10);
+        let max_top = reader.article_max_top(&data, width, height);
+        let screenful = ArticleLayout::rows_per_page(height);
+        assert_eq!(reader.scroll_article(1, max_top), Some(0));
+        assert_eq!(reader.scroll_article(screenful, max_top), Some(1));
+        assert_eq!(reader.article_top, 1 + screenful);
     }
 
     #[test]
@@ -2311,9 +2398,10 @@ mod tests {
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Enter)),
             ReaderOperation::StartMarkedThreads
         );
+        // In the article view Return scrolls a line instead.
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Enter)),
-            ReaderOperation::Ignore
+            ReaderOperation::NextLine
         );
 
         let data = session_with_threads(5);
@@ -2861,7 +2949,7 @@ mod tests {
         article.start_reading(data).unwrap();
         article.set_current_article(10, decoded_body("a\nb\nc"));
         let mut end = article.clone();
-        end.article_page = 2;
+        end.show_last_article_page();
         [("threads", threads), ("more", article), ("end", end)]
     }
 
@@ -3013,9 +3101,9 @@ mod tests {
                     assert_eq!(reader.selected_article_number(), Some(10));
                     assert!(reader.cached_article(10).is_some());
                     let (_, layout) = reader.article_view(&data, 10, 80).unwrap();
-                    let last = layout.page_count(4) - 1;
+                    let last = layout.max_top(4);
                     assert!(last > 0);
-                    assert_eq!(reader.article_page.min(last), last);
+                    assert_eq!(reader.article_top.min(last), last);
                 }
             }
         }
@@ -3168,6 +3256,7 @@ mod tests {
             (Threads, typed_key('<'), Op::PreviousPage),
             (Threads, typed_key(' '), Op::StartSelectedThreads),
             (Threads, key(KeyCode::Enter), Op::StartMarkedThreads),
+            (Article, key(KeyCode::Enter), Op::NextLine),
             (Threads, typed_key('a'), toggle_key('a')),
             (Article, typed_key(' '), Op::NextArticle),
             (Article, typed_key('n'), Op::NextUnreadArticle),
@@ -3298,7 +3387,7 @@ mod tests {
         assert_eq!(reader.reading_threads, [10, 1]);
         reader.set_current_article(10, decoded_body("a\nb\nc"));
         // At the MORE prompt, part way through the first article.
-        assert_eq!(reader.article_page, 0);
+        assert_eq!(reader.article_top, 0);
 
         reader.junk_current_thread(&mut data).unwrap();
         assert!([10, 11, 12].iter().all(|n| data.is_read("comp.test", *n)));

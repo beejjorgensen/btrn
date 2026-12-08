@@ -189,6 +189,7 @@ The threads in one group with unread articles.
 One article, with a little thread map in the upper right.
 
 * **Space**: next page; at the end, the next unread article.
+* **Return**: one more line at the `--MORE--` prompt.
 * **`n`** / **`p`**: next / previous unread article.
 * **`q`**: jump to the end of the article; at the end, back to the
   newsgroup selector.
@@ -402,6 +403,7 @@ Paging and leaving:
 | Key | Action |
 | --- | --- |
 | Space | Next page; on the last page, next unread article (back to the thread selector after the last one) |
+| Return | At `--MORE--`: one more line. At the end: nothing |
 | `n` | Next unread article |
 | `p` | Previous unread article in this thread |
 | `q` | At `--MORE--`: jump to the end of the article. At the end: back to the newsgroup selector |

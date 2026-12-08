@@ -636,13 +636,17 @@ beside the thread window and at the full width elsewhere. This all-headers
 mode lasts until Ctrl-R or until another article is shown.
 
 The top line, headers, one blank line, and body form one continuous display
-that is paged as a whole, with the prompt on the line below it. Each Space
-scrolls the display up by the number of new rows it reveals, at most one
-screenful, so the top line and headers scroll away after the first page. The
-last page shows the final screenful of rows, repeating rows already seen when
-the remainder is short, so the end-of-article prompt is on the bottom line of
-the screen. An article that fits on one screen shows its prompt directly after
-its content.
+that is paged as a whole, with the prompt on the line below it. The position
+is the display row at the top of the screen. Each Space scrolls the display up
+a screenful and each Return one row, never past the final screenful, so the
+top line and headers scroll away after the first page. The last page shows the
+final screenful of rows, repeating rows already seen when the remainder is
+short, so the end-of-article prompt is on the bottom line of the screen. An
+article that fits on one screen shows its prompt directly after its content.
+Space and Return at `--MORE--` scroll the terminal: the prompt line is
+replaced by the newly revealed rows and the new prompt is written below them,
+without redrawing the rest of the screen. Every other change redraws the
+whole screen.
 The thread hierarchy window occupies the rightmost 25 columns of the first 6
 display rows and scrolls away with the headers. The top line and headers in
 those rows are limited to the terminal width minus 26 columns (one column of
@@ -678,13 +682,14 @@ followup or composing a post never wraps it.
 
 While more remains, the inverse prompt is
 `--MORE--(NN%)`, where NN is the percentage of the display's rows shown
-through the current page. On the last page the prompt is
+through the current screen. On the last page the prompt is
 `End of art N (of M) [npq]`, where M is the group's highest article number
 from `GROUP`.
 
 The article is marked read after its first page is presented. Paging, `r`,
 Ctrl-R, `v`, and terminal resizes re-render the in-memory article at the new size without
-fetching it again or changing read state.
+fetching it again or changing read state. A resize keeps the same display row
+at the top, moved up only as far as needed to keep the last screen full.
 
 If the server reports that the article about to be shown no longer exists
 (`423` or `430`, because it expired or was cancelled after the overview was
@@ -700,6 +705,8 @@ Keys:
 * Space: show the next page; on the last page, show the next unread article in
   the reading run, returning to the thread selector after the last one, or
   [leaving the group](#finishing-a-group--implemented) when no unread threads remain
+* Return: at the `--MORE--` prompt, show one more row; ignored at the
+  end-of-article prompt
 * `n`: skip to the next unread article
 * `p`: go back to the previous unread article in the current thread
 * `q`: at the `--MORE--` prompt, skip to the article's last page and its
