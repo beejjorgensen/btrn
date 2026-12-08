@@ -64,6 +64,11 @@ After the greeting, use this order:
 
 `MODE READER` is preferred over assuming a transit-only session. A server may reject it or omit it in unsupported configurations; a non-fatal rejection must be distinguishable from a connection or authentication failure. The app must not claim support for an unsupported mode.
 
+`open_server` in `src/main.rs` accepts `200`, `201`, and `500`–`502`. A
+`480` reply goes on to capability discovery and login when a username is
+configured, since RFC 4643 forbids `MODE READER` after login; without one,
+startup fails with a message asking for credentials.
+
 Capabilities should be stored as protocol state, not as server-specific booleans scattered through the application. At minimum, recognize:
 
 * `MODE-READER`;

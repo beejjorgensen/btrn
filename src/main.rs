@@ -118,8 +118,17 @@ fn open_server(config: &config::Config) -> Result<(NntpSession, nntp::ServerCapa
     let mode_reader = session
         .mode_reader()
         .map_err(|error| format!("MODE READER failed: {error}"))?;
-    if !matches!(mode_reader.status, 200 | 201 | 500 | 501 | 502) {
-        return Err(format!("MODE READER failed: status {}", mode_reader.status));
+    match mode_reader.status {
+        200 | 201 | 500 | 501 | 502 => {}
+        // Some servers answer every command with 480 until a login. Since
+        // RFC 4643 forbids MODE READER after one, carry on to log in.
+        480 if config.username.is_some() => {}
+        480 => {
+            return Err("MODE READER failed: the server requires authentication \
+                 (status 480); configure username and password"
+                .to_owned())
+        }
+        status => return Err(format!("MODE READER failed: status {status}")),
     }
 
     let mut capabilities = discover_capabilities(&mut session)?;
@@ -891,6 +900,39 @@ mod tests {
         config.password = Some("secret".into());
         let (_session, capabilities) = open_server(&config).unwrap();
         assert!(capabilities.supports("POST"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn open_server_logs_in_after_mode_reader_asks_for_authentication() {
+        let (address, server) = scripted_server(&[
+            ("MODE READER", "480 authentication required\r\n"),
+            (
+                "CAPABILITIES",
+                "101 caps\r\nVERSION 2\r\nAUTHINFO USER\r\n.\r\n",
+            ),
+            ("AUTHINFO USER reader", "381 password\r\n"),
+            ("AUTHINFO PASS secret", "281 ok\r\n"),
+            (
+                "CAPABILITIES",
+                "101 caps\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n",
+            ),
+        ]);
+        let mut config = config_for(address.port());
+        config.username = Some("reader".into());
+        config.password = Some("secret".into());
+        let (_session, capabilities) = open_server(&config).unwrap();
+        assert!(capabilities.supports("READER"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn mode_reader_asking_for_authentication_without_credentials_fails() {
+        let (address, server) =
+            scripted_server(&[("MODE READER", "480 authentication required\r\n")]);
+        let error = open_server(&config_for(address.port())).err().unwrap();
+        assert!(error.contains("requires authentication"), "{error}");
+        assert!(error.contains("480"), "{error}");
         server.join().unwrap();
     }
 
