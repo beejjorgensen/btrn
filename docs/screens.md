@@ -69,7 +69,7 @@ Row letters are given out in the order lowercase `a`-`z`, digits `0`-`9`,
 then uppercase `A`-`Z`, and they match case-sensitively, so `c` and `C` are
 different keys. Letters that are commands on either selector are skipped:
 `c`, `q`, `J`, `N`, `P`, `O`, and `R`. Their other-case forms, such as `j`,
-remain row letters. A page holds at most the 55 remaining letters and digits
+remain row letters (`j` is a command only in the article view). A page holds at most the 55 remaining letters and digits
 (`selection_letter` and `SELECTION_LETTER_COUNT` in `src/terminal/selector.rs`).
 Each selector skips the other's command letters too, so both letter their
 rows the same way: `a`, `b`, `d`, ..., `i`, `j`, `k`, ..., `9`, `A`, `B`, `C`,
@@ -741,6 +741,10 @@ Keys:
   redraw, and the current article stays selected.
 * `c`: [catch up](#catching-up--implemented) on the newsgroup, at the
   `--MORE--` prompt or the end-of-article prompt
+* `j`: junk the current article, at the `--MORE--` prompt: mark it read and
+  skip to its last page and end-of-article prompt, past any remaining
+  `--MORE--` prompts. Unlike `J` it leaves the rest of the thread unread and
+  stays on the article. Ignored at the end-of-article prompt.
 * `J`: junk the current thread, at the `--MORE--` prompt or the
   end-of-article prompt: mark every loaded article in it read, then show the
   next thread in the reading run, or return to the thread selector, without

@@ -195,7 +195,8 @@ One article, with a little thread map in the upper right.
 * **Backspace** or **Esc**: back to the thread selector.
 * **Arrow keys**: move around the thread map (parent, reply, and
   siblings).
-* **`J`**: junk this thread.
+* **`J`**: junk this thread (mark as read).
+* **`j`**: junk this article (mark as read) at the `--MORE--` prompt.
 * **`c`**: catch up the whole group.
 * **`F`**: post a reply that quotes this article.
 * **`f`**: post a reply without quoting, or start a new thread.

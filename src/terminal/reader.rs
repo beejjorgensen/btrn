@@ -79,6 +79,9 @@ pub enum ReaderOperation {
     /// `J`: mark the current thread read and go to the next thread, or on
     /// the thread selector mark the marked threads read.
     Junk,
+    /// `j` at an article's `--MORE--` prompt: mark the article read and go
+    /// to its end-of-article prompt; ignored at the end-of-article prompt.
+    JunkArticle,
     /// `,` in the article view: mark the current article and its replies
     /// read, then go to the next unread article in the thread or reading run.
     CatchUpSubtree,
@@ -167,6 +170,7 @@ pub fn operation_for_key(screen: ReaderScreen, key: KeyEvent) -> ReaderOperation
         (ReaderScreen::Article, KeyCode::Char('p')) => ReaderOperation::PreviousUnreadArticle,
         (ReaderScreen::Article, KeyCode::Backspace) => ReaderOperation::CloseArticle,
         (ReaderScreen::Article, KeyCode::Char(',')) => ReaderOperation::CatchUpSubtree,
+        (ReaderScreen::Article, KeyCode::Char('j')) => ReaderOperation::JunkArticle,
         (ReaderScreen::Article, KeyCode::Char('u')) => ReaderOperation::Unsubscribe,
         (ReaderScreen::Article, KeyCode::Char('_')) => ReaderOperation::BeginPrefix,
         (ReaderScreen::Article, KeyCode::Char('r'))
@@ -873,6 +877,30 @@ impl ReaderState {
         }
     }
 
+    /// `j`: at an article's `--MORE--` prompt, marks the article read and
+    /// moves to its last page, where the end-of-article prompt is shown, and
+    /// returns true. At the end-of-article prompt or on the thread selector
+    /// it changes nothing and returns false. Presentation has already marked
+    /// the article read; the explicit mark states the key's meaning.
+    fn junk_article(
+        &mut self,
+        state: &mut SessionState,
+        width: u16,
+        height: u16,
+    ) -> Result<bool, ReaderStateError> {
+        let Some((_, false)) = self.current_prompt(state, width, height) else {
+            return Ok(false);
+        };
+        let number = self
+            .selected_article_number()
+            .ok_or(ReaderStateError::NoArticleSelected)?;
+        state
+            .mark_article_read(&self.threads.group_name, number)
+            .map_err(ReaderStateError::State)?;
+        self.show_last_article_page();
+        Ok(true)
+    }
+
     /// `u` in the article view: unsubscribes from the group, leaving its read
     /// state as it is, and leaves the group as `N` does.
     fn unsubscribe(&self, state: &mut SessionState) -> Result<ReaderExit, ReaderStateError> {
@@ -1206,6 +1234,12 @@ pub(crate) fn run_interactive_in_session(
                     Some(exit) => return Ok(exit),
                     None => redraw = true,
                 }
+            }
+            ReaderOperation::JunkArticle => {
+                let (width, height) = terminal::size()?;
+                redraw = reader_state
+                    .junk_article(state, width, height)
+                    .map_err(ReaderError::State)?;
             }
             ReaderOperation::NextGroup => return Ok(ReaderExit::NextGroup),
             ReaderOperation::PreviousGroup => return Ok(ReaderExit::PreviousGroup),
@@ -1659,7 +1693,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Article, key(KeyCode::Char('j'))),
-            ReaderOperation::Ignore
+            ReaderOperation::JunkArticle
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, key(KeyCode::Char('>'))),
@@ -2047,6 +2081,54 @@ mod tests {
         );
         assert_eq!(reader.selected_article_number(), Some(10));
         assert_eq!(data.newsrc.serialize(), newsrc);
+    }
+
+    #[test]
+    fn j_at_more_prompt_marks_the_article_read_and_goes_to_its_end() {
+        let mut data = thread_session();
+        let mut reader = reader_for(&data);
+        // The thread selector: nothing to junk.
+        assert!(!reader.junk_article(&mut data, 80, 4).unwrap());
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a\nb\nc"));
+        let group = reader.threads.group_name.clone();
+        assert!(!data.is_read(&group, 10));
+        // A short screen, so the article has several pages; page 0 shows
+        // `--MORE--`.
+        let (width, height) = (80, 4);
+        assert!(!reader.current_prompt(&data, width, height).unwrap().1);
+
+        assert!(reader.junk_article(&mut data, width, height).unwrap());
+        assert!(data.is_read(&group, 10));
+        assert_eq!(reader.screen(), ReaderScreen::Article);
+        assert_eq!(reader.selected_article_number(), Some(10));
+        let (prompt, at_end) = reader.current_prompt(&data, width, height).unwrap();
+        assert!(at_end);
+        assert!(prompt.starts_with("End of art 10"), "{prompt}");
+
+        // At the end-of-article prompt `j` changes nothing.
+        let newsrc = data.newsrc.serialize();
+        let page = reader.article_page;
+        assert!(!reader.junk_article(&mut data, width, height).unwrap());
+        assert_eq!(reader.article_page, page);
+        assert_eq!(reader.selected_article_number(), Some(10));
+        assert_eq!(data.newsrc.serialize(), newsrc);
+    }
+
+    #[test]
+    fn j_on_a_one_page_article_changes_nothing() {
+        let mut data = thread_session();
+        let mut reader = reader_for(&data);
+        reader.marked_threads.insert(10);
+        reader.start_reading(&data).unwrap();
+        reader.set_current_article(10, decoded_body("a"));
+        let group = reader.threads.group_name.clone();
+        // A one-page article shows only the end-of-article prompt.
+        assert!(reader.current_prompt(&data, 80, 24).unwrap().1);
+        assert!(!reader.junk_article(&mut data, 80, 24).unwrap());
+        assert!(!data.is_read(&group, 10));
+        assert_eq!(reader.article_page, 0);
     }
 
     #[test]
@@ -3080,6 +3162,8 @@ mod tests {
             (Article, typed_key('c'), Op::CatchUp),
             (Threads, typed_key('J'), Op::Junk),
             (Article, typed_key('J'), Op::Junk),
+            (Threads, typed_key('j'), toggle_key('j')),
+            (Article, typed_key('j'), Op::JunkArticle),
             (Threads, typed_key('>'), Op::NextPage),
             (Threads, typed_key('<'), Op::PreviousPage),
             (Threads, typed_key(' '), Op::StartSelectedThreads),
@@ -3178,22 +3262,22 @@ mod tests {
     }
 
     #[test]
-    fn capital_j_junks_on_every_reader_screen_and_j_is_a_row_letter() {
+    fn capital_j_junks_on_every_reader_screen_and_j_is_a_row_letter_on_the_selector() {
         for screen in [ReaderScreen::Threads, ReaderScreen::Article] {
             assert_eq!(
                 operation_for_key(screen, typed_key('J')),
                 ReaderOperation::Junk
             );
         }
-        // Matching is case-sensitive, so `j` letters a thread row and does
-        // nothing on the article view.
+        // Matching is case-sensitive, so `j` letters a thread row and junks
+        // only the current article on the article view.
         assert_eq!(
             operation_for_key(ReaderScreen::Threads, typed_key('j')),
             toggle_key('j')
         );
         assert_eq!(
             operation_for_key(ReaderScreen::Article, typed_key('j')),
-            ReaderOperation::Ignore
+            ReaderOperation::JunkArticle
         );
         // The eighth, ninth, and tenth rows are `i`, `j`, `k`.
         let data = session_with_threads(10);
