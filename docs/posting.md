@@ -56,7 +56,7 @@ allowed. Each of the following refuses posting with its own message:
 
 | Condition | Message |
 |---|---|
-| The server greeting was `201` | `This server does not allow posting.` |
+| The server greeting was `201` and the user has not logged in | `This server does not allow posting.` |
 | `CAPABILITIES` is available and does not list `POST` | `This server does not support posting.` |
 | The current group's `LIST ACTIVE` status is `n` | `Posting to <group> is not allowed.` |
 
@@ -68,7 +68,8 @@ The message is shown on a cleared alternate screen, followed by
 end-of-article prompt.
 
 Whether the server allows posting comes from the greeting and
-`MODE READER` (see [nntp.md](./nntp.md#posting--implemented)).
+`MODE READER`, or after a login from `CAPABILITIES` alone (see
+[nntp.md](./nntp.md#posting--implemented)).
 
 ## Warning Screen — Implemented
 

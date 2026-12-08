@@ -283,7 +283,10 @@ server may hold part of it and no later command could be framed reliably.
 
 The session records whether posting is allowed from the greeting (`200`
 allowed, `201` not allowed), updated by a `200` or `201` reply to
-`MODE READER`. `LIST ACTIVE <group>` reads one group's posting status;
+`MODE READER`. A successful login supersedes both: many servers greet
+clients that have not logged in with `201` and allow posting once they
+have, so afterwards `NntpSession::posting_allowed` is true and the `POST`
+capability, discovered again after login, decides. `LIST ACTIVE <group>` reads one group's posting status;
 a reply other than `215` means the status is unknown.
 
 `440`, `441`, and transport failures are returned as typed results, with

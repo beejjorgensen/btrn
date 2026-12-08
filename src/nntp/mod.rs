@@ -193,6 +193,9 @@ pub struct NntpSession {
     /// Whether the greeting (or a later `MODE READER`) reported `200`
     /// (posting allowed) rather than `201`.
     posting_allowed: bool,
+    /// Whether `AUTHINFO` succeeded. The greeting's posting status was
+    /// given to an unauthenticated client, so it no longer applies.
+    authenticated: bool,
 }
 
 impl NntpSession {
@@ -257,6 +260,7 @@ impl NntpSession {
             overview_format: None,
             selected_group: None,
             posting_allowed: false,
+            authenticated: false,
         };
         let greeting = session.read_response(false)?;
         let status = greeting.status;
@@ -295,9 +299,12 @@ impl NntpSession {
         Ok(response)
     }
 
-    /// Whether the server's greeting allowed posting.
+    /// Whether the greeting or `MODE READER` allowed posting. After a
+    /// successful login it is always true: many servers greet clients that
+    /// have not logged in with `201` and allow posting once they have, so
+    /// the `POST` capability, discovered again after login, decides instead.
     pub fn posting_allowed(&self) -> bool {
-        self.posting_allowed
+        self.authenticated || self.posting_allowed
     }
 
     /// Ends the session: sends `QUIT` and waits for its reply within the
@@ -488,8 +495,10 @@ impl NntpSession {
     /// RFC 4643 section 2.5: after authenticating, capabilities learned
     /// before it may be wrong (servers often list `OVER` or `READER` only to
     /// authenticated clients), so they and the overview format are dropped
-    /// and must be discovered again.
+    /// and must be discovered again. The greeting's posting status is
+    /// superseded the same way (see [`posting_allowed`](Self::posting_allowed)).
     fn forget_pre_authentication_state(&mut self) {
+        self.authenticated = true;
         self.capabilities = None;
         self.overview_format = None;
     }
@@ -1941,6 +1950,39 @@ mod tests {
         let mut session = connect(address).unwrap();
         assert!(session.posting_allowed());
         session.mode_reader().unwrap();
+        assert!(!session.posting_allowed());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn logging_in_supersedes_a_greeting_that_prohibits_posting() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"201 no posting until login\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, "AUTHINFO USER reader");
+            stream.write_all(b"381 password required\r\n").unwrap();
+            read_command(&mut reader, "AUTHINFO PASS secret");
+            stream.write_all(b"281 ok\r\n").unwrap();
+        });
+        let mut session = connect(address).unwrap();
+        assert!(!session.posting_allowed());
+        session.authenticate("reader", "secret").unwrap();
+        assert!(session.posting_allowed());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_login_keeps_the_greetings_posting_status() {
+        let (address, server) = fake_server(|mut stream| {
+            stream.write_all(b"201 no posting until login\r\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read_command(&mut reader, "AUTHINFO USER reader");
+            stream.write_all(b"381 password required\r\n").unwrap();
+            read_command(&mut reader, "AUTHINFO PASS secret");
+            stream.write_all(b"481 rejected\r\n").unwrap();
+        });
+        let mut session = connect(address).unwrap();
+        assert!(session.authenticate("reader", "secret").is_err());
         assert!(!session.posting_allowed());
         server.join().unwrap();
     }
