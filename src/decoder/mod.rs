@@ -1,6 +1,17 @@
 use crate::model::article::{HeaderField, RawArticle};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
+use base64::engine::{DecodePaddingMode, Engine};
 use encoding_rs::{Encoding, UTF_8};
+
+/// Standard base64 that, like most mail and news readers, accepts missing
+/// `=` padding and non-zero trailing bits, which some encoders produce.
+const LENIENT_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedHeader {
@@ -234,7 +245,7 @@ fn decode_transfer_encoding(
             .copied()
             .filter(|byte| !byte.is_ascii_whitespace())
             .collect::<Vec<_>>();
-        return match STANDARD.decode(compact) {
+        return match LENIENT_BASE64.decode(compact) {
             Ok(decoded) => decoded,
             Err(_) => {
                 issues.push(DecodeIssue::MalformedTransferEncoding {
@@ -364,7 +375,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
                     .copied()
                     .filter(|byte| !byte.is_ascii_whitespace())
                     .collect::<Vec<_>>();
-                match STANDARD.decode(compact) {
+                match LENIENT_BASE64.decode(compact) {
                     Ok(bytes) => bytes,
                     Err(_) => {
                         issues.push(DecodeIssue::MalformedEncodedWord {
@@ -758,6 +769,49 @@ mod tests {
         ));
         assert_eq!(quoted.body, "caf\u{e9}!");
         assert!(quoted.issues.is_empty());
+    }
+
+    #[test]
+    fn base64_bodies_need_no_padding_and_may_have_trailing_bits() {
+        let base64_body = |body: &[u8]| {
+            decode_article(&article(
+                &[
+                    (b"Content-Type", b"text/plain; charset=utf-8"),
+                    (b"Content-Transfer-Encoding", b"base64"),
+                ],
+                body,
+            ))
+        };
+        for body in [b"aGVsbG8".as_slice(), b"aGVsbG9="] {
+            let decoded = base64_body(body);
+            assert_eq!(decoded.body, "hello", "{body:?}");
+            assert!(decoded.issues.is_empty(), "{body:?}");
+        }
+
+        let invalid = base64_body(b"@@@@");
+        assert_eq!(invalid.body, "@@@@");
+        assert_eq!(
+            invalid.issues,
+            [DecodeIssue::MalformedTransferEncoding {
+                encoding: "base64".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn b_encoded_words_need_no_padding() {
+        let (value, issues) = decode_header_value(b"Subject", b"=?UTF-8?B?Y2Fmw6k?=");
+        assert_eq!(value, "caf\u{e9}");
+        assert!(issues.is_empty());
+
+        let (value, issues) = decode_header_value(b"Subject", b"=?UTF-8?B?@@@@?=");
+        assert_eq!(value, "=?UTF-8?B?@@@@?=");
+        assert_eq!(
+            issues,
+            [DecodeIssue::MalformedEncodedWord {
+                header: "Subject".to_owned()
+            }]
+        );
     }
 
     #[test]

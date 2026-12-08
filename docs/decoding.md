@@ -25,7 +25,8 @@ MIME handling is not part of the NNTP protocol module:
 
 The initial decoder supports `text/plain`, multipart text alternatives, RFC 2047
 encoded display headers, quoted-printable and base64 transfer encodings, and
-recognized character sets. It returns typed diagnostics for malformed or
+recognized character sets. Base64, in bodies and in `B` encoded words, is
+decoded without requiring `=` padding and ignoring non-zero trailing bits. It returns typed diagnostics for malformed or
 unsupported content rather than silently treating it as successfully decoded.
 The raw article remains unchanged; callers choose how to report decoder issues.
 Multipart boundary lines may end in spaces or tabs. A multipart body that ends
