@@ -35,3 +35,9 @@ A `=?` that does not begin a well-formed encoded word, or an encoded word
 that cannot be decoded, is kept as literal text with a `MalformedEncodedWord`
 diagnostic, and decoding continues with any later encoded words in the
 header.
+After encoded-word decoding, `decode_header_value` in `src/decoder/mod.rs`
+must map C1 code points U+0080–U+009F in display headers to their
+Windows-1252 characters (U+0093 becomes `“`). Some clients encode cp1252 text
+as if it were Latin-1. The five slots cp1252 leaves undefined (U+0081, U+008D,
+U+008F, U+0090, U+009D) stay unchanged and are shown as U+FFFD like other
+control characters. MIME-control and message-ID headers are not remapped.

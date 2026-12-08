@@ -86,9 +86,48 @@ pub fn decode_header_value(name: &[u8], value: &[u8]) -> (String, Vec<DecodeIssu
     let decoded = if is_mime_control_header(name) {
         decode_utf8(value)
     } else {
-        decode_encoded_words(name, value, &mut issues)
+        repair_c1_as_cp1252(&decode_encoded_words(name, value, &mut issues))
     };
     (decoded, issues)
+}
+
+/// Text with C1 controls U+0080-U+009F mapped to their Windows-1252
+/// characters. Some clients widen cp1252 bytes as if they were Latin-1 before
+/// encoding, so `“` (0x93) arrives as U+0093. The five slots cp1252 leaves
+/// undefined stay as they are, for the display sanitizer.
+fn repair_c1_as_cp1252(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\u{80}' => '€',
+            '\u{82}' => '‚',
+            '\u{83}' => 'ƒ',
+            '\u{84}' => '„',
+            '\u{85}' => '…',
+            '\u{86}' => '†',
+            '\u{87}' => '‡',
+            '\u{88}' => 'ˆ',
+            '\u{89}' => '‰',
+            '\u{8a}' => 'Š',
+            '\u{8b}' => '‹',
+            '\u{8c}' => 'Œ',
+            '\u{8e}' => 'Ž',
+            '\u{91}' => '‘',
+            '\u{92}' => '’',
+            '\u{93}' => '“',
+            '\u{94}' => '”',
+            '\u{95}' => '•',
+            '\u{96}' => '–',
+            '\u{97}' => '—',
+            '\u{98}' => '˜',
+            '\u{99}' => '™',
+            '\u{9a}' => 'š',
+            '\u{9b}' => '›',
+            '\u{9c}' => 'œ',
+            '\u{9e}' => 'ž',
+            '\u{9f}' => 'Ÿ',
+            other => other,
+        })
+        .collect()
 }
 
 fn decode_entity(
@@ -720,6 +759,85 @@ mod tests {
         assert_eq!(decoded.headers[0].value, "caf\u{e9}!");
         assert_eq!(decoded.headers[1].value, "Jane Doe");
         assert!(decoded.issues.is_empty());
+    }
+
+    #[test]
+    fn repairs_cp1252_mojibake_in_an_encoded_subject() {
+        let decoded = decode_article(&article(
+            &[(
+                b"Subject",
+                b"Re: =?UTF-8?Q?=C2=93The?= end of software secrecy is almost upon us\"",
+            )],
+            b"body",
+        ));
+        assert!(decoded.headers[0].value.starts_with("Re: \u{201c}The end"));
+        assert!(decoded.issues.is_empty());
+    }
+
+    #[test]
+    fn repair_c1_maps_each_cp1252_code_point() {
+        let table = [
+            ('\u{80}', '€'),
+            ('\u{82}', '‚'),
+            ('\u{83}', 'ƒ'),
+            ('\u{84}', '„'),
+            ('\u{85}', '…'),
+            ('\u{86}', '†'),
+            ('\u{87}', '‡'),
+            ('\u{88}', 'ˆ'),
+            ('\u{89}', '‰'),
+            ('\u{8a}', 'Š'),
+            ('\u{8b}', '‹'),
+            ('\u{8c}', 'Œ'),
+            ('\u{8e}', 'Ž'),
+            ('\u{91}', '‘'),
+            ('\u{92}', '’'),
+            ('\u{93}', '“'),
+            ('\u{94}', '”'),
+            ('\u{95}', '•'),
+            ('\u{96}', '–'),
+            ('\u{97}', '—'),
+            ('\u{98}', '˜'),
+            ('\u{99}', '™'),
+            ('\u{9a}', 'š'),
+            ('\u{9b}', '›'),
+            ('\u{9c}', 'œ'),
+            ('\u{9e}', 'ž'),
+            ('\u{9f}', 'Ÿ'),
+        ];
+        for (c1, expected) in table {
+            assert_eq!(
+                repair_c1_as_cp1252(&format!("a{c1}b")),
+                format!("a{expected}b"),
+                "U+{:04X}",
+                c1 as u32
+            );
+        }
+    }
+
+    #[test]
+    fn repair_c1_leaves_text_without_c1_characters_unchanged() {
+        for text in [
+            "",
+            "plain ASCII subject",
+            "caf\u{e9}",
+            "日本語",
+            "\u{201c}quoted\u{201d}",
+            "lost \u{fffd} already",
+            "\u{7f}\u{a0}",
+        ] {
+            assert_eq!(repair_c1_as_cp1252(text), text);
+        }
+    }
+
+    #[test]
+    fn undefined_cp1252_slots_still_reach_the_sanitizer() {
+        for c1 in ['\u{81}', '\u{8d}', '\u{8f}', '\u{90}', '\u{9d}'] {
+            assert_eq!(repair_c1_as_cp1252(&c1.to_string()), c1.to_string());
+        }
+        let (value, _) = decode_header_value(b"Subject", b"=?UTF-8?Q?a=C2=81b?=");
+        assert_eq!(value, "a\u{81}b");
+        assert_eq!(crate::cli::printable(&value), "a\u{fffd}b");
     }
 
     #[test]
