@@ -1759,7 +1759,7 @@ mod tests {
             stream.write_all(b"200 server ready\r\n").unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             read_command(&mut reader, "NOOP");
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(400));
             // A late reply must not be taken as the answer to a later command.
             let _ = stream.write_all(b"200 late reply\r\n");
             let mut rest = Vec::new();
@@ -1770,12 +1770,12 @@ mod tests {
             address.port(),
             false,
             Duration::from_secs(2),
-            Duration::from_millis(30),
+            Duration::from_millis(200),
         )
         .unwrap();
         let error = session.execute("NOOP", false).unwrap_err();
         assert_eq!(error.protocol, ProtocolError::Io);
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(500));
         assert_eq!(
             session.execute("NOOP", false).unwrap_err().protocol,
             ProtocolError::Io,
