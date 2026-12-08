@@ -164,7 +164,7 @@ articles, each with a letter and an unread count.
 * **letter**: mark/unmark that group for reading.
 * **Space**: next page; on the last page, read the marked groups (or all
   groups if none are marked).
-* **Return**: read the marked groups right now.
+* **Return**: read the marked groups right now, or all if none marked.
 * **`\l`** then Return: list groups you aren't subscribed to.
 * **`\l substring`** then Return: list groups you aren't subscribed to
   that contain substring. 
@@ -176,9 +176,9 @@ articles, each with a letter and an unread count.
 The threads in one group with unread articles.
 
 * **letter**: mark/unmark that thread for reading.
-* **Space**: next page; on the last page, read the marked threads (or all
-  threads if none are marked).
-* **Return**: read the marked threads right now.
+* **Space**: next page; on the last page, read the marked threads (or
+  all threads if none are marked).
+* **Return**: read the marked threads right now, or all if none marked.
 * **`c`**: catch up (mark everything in the group read).
 * **`J`**: junk the marked threads (mark them read).
 * **`N`** / **`P`**: go to the next/previous group you chose.

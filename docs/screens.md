@@ -202,8 +202,9 @@ Keys:
   * on the last page, start reading the marked groups in display order, or,
     if none are marked, behave as though all subscribed groups shown were selected and
     start reading them.
-* Return: if any groups are marked, start reading them immediately in display
-  order from any page; if none are marked, do nothing.
+* Return: from any page, start reading the marked groups immediately in
+  display order, or, if none are marked, all of them, as Space does on the
+  last page.
 * `\`: open the [command prompt](#newsgroup-selector-command-prompt--implemented)
 * `O`: ask for a new [display order](#newsgroup-selector-order--implemented)
 * `R`: reverse the current [display order](#newsgroup-selector-order--implemented)
@@ -512,8 +513,9 @@ Keys:
   * on the last page, start reading the marked threads in display order, or,
     if none are marked, behave as though all threads in the group were selected and
     start reading them.
-* Return: if any threads are marked, start reading them immediately in display
-  order from any page; if none are marked, do nothing.
+* Return: from any page, start reading the marked threads immediately in
+  display order, or, if none are marked, all of them, as Space does on the
+  last page.
 * `c`: [catch up](#catching-up--implemented) on the newsgroup, from any page
 * `J`: junk the marked threads: mark every loaded article in them read and
   redraw the selector without them, on the same page or the last remaining

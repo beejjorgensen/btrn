@@ -25,9 +25,9 @@ enum GroupSelectorOperation {
     /// Space: page forward, or on the last page start the marked groups
     /// (all groups when none are marked).
     StartSelectedGroups,
-    /// Return: start the marked groups from any page; nothing when none are
-    /// marked.
-    StartMarkedGroups,
+    /// Return: start the marked groups from any page (all groups when none
+    /// are marked).
+    StartGroups,
     /// `\`: replace the prompt with the `Cmd:` command prompt.
     OpenCommandPrompt,
     /// `O`: replace the prompt with the order question.
@@ -66,7 +66,7 @@ fn operation_for_key(key: KeyEvent) -> GroupSelectorOperation {
         KeyCode::Char('>') => GroupSelectorOperation::NextPage,
         KeyCode::Char('<') => GroupSelectorOperation::PreviousPage,
         KeyCode::Char(' ') => GroupSelectorOperation::StartSelectedGroups,
-        KeyCode::Enter => GroupSelectorOperation::StartMarkedGroups,
+        KeyCode::Enter => GroupSelectorOperation::StartGroups,
         KeyCode::Char('\\') => GroupSelectorOperation::OpenCommandPrompt,
         KeyCode::Char('O') => GroupSelectorOperation::OpenOrderPrompt,
         KeyCode::Char('R') => GroupSelectorOperation::ReverseOrder,
@@ -202,11 +202,6 @@ impl GroupSelectorScreen {
         } else {
             marked.into_iter().map(str::to_owned).collect()
         }
-    }
-
-    /// The marked groups in display order, or `None` when none are marked.
-    fn start_marked(&self) -> Option<Vec<String>> {
-        (!self.groups.marked_groups().is_empty()).then(|| self.groups_to_read())
     }
 
     fn start_or_advance(&mut self, page_count: usize) -> SpaceAction {
@@ -553,10 +548,8 @@ fn run_screen(
                     SpaceAction::StartGroups(groups) => return Ok(GroupSelectorExit::Read(groups)),
                 }
             }
-            GroupSelectorOperation::StartMarkedGroups => {
-                if let Some(groups) = screen.start_marked() {
-                    return Ok(GroupSelectorExit::Read(groups));
-                }
+            GroupSelectorOperation::StartGroups => {
+                return Ok(GroupSelectorExit::Read(screen.groups_to_read()));
             }
             GroupSelectorOperation::OpenCommandPrompt => {
                 let (width, height) = terminal::size()?;
@@ -797,7 +790,7 @@ mod tests {
         );
         assert_eq!(
             operation_for_key(key(KeyCode::Enter)),
-            GroupSelectorOperation::StartMarkedGroups
+            GroupSelectorOperation::StartGroups
         );
         assert_eq!(
             operation_for_key(key(KeyCode::Char('>'))),
@@ -1044,17 +1037,20 @@ mod tests {
     }
 
     #[test]
-    fn return_starts_marked_groups_from_any_page_and_ignores_no_marks() {
+    fn return_starts_marked_or_all_groups_from_any_page() {
         let mut screen = screen(6);
-        assert_eq!(screen.start_marked(), None);
-        assert_eq!(screen.cursor.page(), 0);
-
         let pages = group_pages(&screen.groups, 7);
+        // Unlike Space, Return does not need the last page.
+        assert!(pages.len() > 1);
+        assert_eq!(screen.cursor.page(), 0);
+        let all: Vec<String> = (0..6).map(|index| format!("group.{index:02}")).collect();
+        assert_eq!(screen.groups_to_read(), all);
+
         assert_eq!(screen.toggle_letter('b', &pages[0]), Some((1, true)));
         assert_eq!(screen.toggle_letter('a', &pages[0]), Some((0, true)));
         assert_eq!(
-            screen.start_marked(),
-            Some(vec!["group.00".to_owned(), "group.01".to_owned()])
+            screen.groups_to_read(),
+            vec!["group.00".to_owned(), "group.01".to_owned()]
         );
         assert_eq!(screen.cursor.page(), 0);
     }
