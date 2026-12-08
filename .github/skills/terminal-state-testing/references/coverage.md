@@ -11,4 +11,4 @@ State and rendering:
 - Newsgroup selector `Cmd:` prompt and paged command output
 
 Pseudo-terminal journeys are listed only in the
-[testing specification](../../../../docs/testing.md#critical-e2e-journeys--planned).
+[testing specification](../../../../docs/testing.md#critical-e2e-journeys--in-progress).

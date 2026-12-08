@@ -557,6 +557,7 @@ devcontainer exec --workspace-folder . claude
 | `src/terminal/` | Drawing the screens and handling keys. |
 | `src/posting/` | Composing and checking posts. |
 | `tests/fixtures/` | Canned NNTP server conversations used by the tests. |
+| `tests/e2e/` | Journeys that run btrn on a pseudo-terminal against a fake news server (`cargo test --test e2e`). |
 | `docs/` | The full specification. Start with [docs/README.md](docs/README.md). Key bindings: [docs/screens.md](docs/screens.md). Config keys: [docs/persistence.md](docs/persistence.md). |
 | `scripts/check-docs.py` | Checks the docs and agent instructions for broken links and stale path rules. |
 | `AGENTS.md`, `CLAUDE.md`, `.github/` | Instructions and skills for the AI coding agents. |

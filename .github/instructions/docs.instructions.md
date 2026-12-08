@@ -32,7 +32,7 @@ line, but must link to the spec for detail.
 - Keep rules files short. The `description` says when to use the file, and every `applyTo` pattern must match an existing path.
 - Adding, removing, or renaming a rules file or skill means updating the "Subsystem rules" table in `AGENTS.md`.
 - A skill has frontmatter `name` and `description` (when to use it), a numbered procedure, and checklists in `references/`. Skills live only in `.github/skills/`; `.claude/skills` is a symlink to it.
-- Use relative links. Anchors follow GitHub heading slugs, so an em dash leaves a double hyphen, as in `testing.md#critical-e2e-journeys--planned`.
+- Use relative links. Anchors follow GitHub heading slugs, so an em dash leaves a double hyphen, as in `testing.md#critical-e2e-journeys--in-progress`.
 - Do not reflow text you are not otherwise changing.
 - Never write secrets, sample passwords, or real account names into docs; use placeholders such as `your-account-name`.
 - After editing, run `python3 scripts/check-docs.py`.

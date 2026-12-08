@@ -23,7 +23,7 @@ the [terminal rules](../../instructions/terminal.instructions.md).
 1. Add or change the named operation and its state method first, then the renderer.
 2. Test key dispatch, then state transitions, then a representative rendering at one or two terminal sizes. Don't test every size.
 3. When rendering depends on the terminal size, test the boundary sizes, such as the 46-column cutoff for the thread window and a page that just fits.
-4. Use a pseudo-terminal only for the critical journeys in the [testing specification](../../../docs/testing.md#critical-e2e-journeys--planned). There is no harness in the repo yet, so say in your report if a journey could not be run.
+4. Use a pseudo-terminal only for the critical journeys in the [testing specification](../../../docs/testing.md#critical-e2e-journeys--in-progress), which also describes the harness in `tests/e2e/`. To add a journey, describe the server's groups with `NewsData`, start it with `NewsServer::start`, write config and newsrc with `TestHome::new`, and drive btrn through `Session` in `tests/e2e/main.rs`: send keys, then wait for each screen's prompt (`wait_for_newsgroup_selector`, `wait_for_thread_selector`, `wait_for_article_end`) before asserting. Run `cargo test --test e2e` several times to check it is stable.
 5. Run the narrow module (`cargo test terminal::reader`, `cargo test article_view`), then `cargo test`.
 
 Use the [terminal coverage list](./references/coverage.md) to pick cases.
