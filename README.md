@@ -478,7 +478,7 @@ The full screen specification, with layouts, is in
 
 ```
 btrn [host] [port] [--server <name>] [--plaintext] [--group <name>]
-     [--print [--article <number> | --thread-root <number> | --flat]]
+     [--print [--article <number> [--raw] | --thread-root <number> | --flat]]
 ```
 
 With `cargo run`, put the options after `--`, as in
@@ -505,9 +505,12 @@ or for scripts):
 | `btrn --print --group comp.test` | The group's threads with unread/total counts and subjects |
 | `btrn --print --group comp.test --flat` | Article numbers and subjects, one per line |
 | `btrn --print --group comp.test --article 12345` | One article as plain text (and marks it read) |
+| `btrn --print --group comp.test --article 12345 --raw` | The same article exactly as the server sent it, with nothing decoded (and marks it read) |
 | `btrn --print --group comp.test --thread-root 12345` | The first unread article of the thread rooted at 12345 |
 
-`--article`, `--thread-root`, and `--flat` work only with `--print`.
+`--article`, `--thread-root`, and `--flat` work only with `--print`, and
+`--raw` only with `--print --article`. Raw output can contain terminal
+control sequences, so send it to a file or a pager.
 
 For example:
 

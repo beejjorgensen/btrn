@@ -1,13 +1,16 @@
 //! Command-line argument parsing and plain-text output for the
 //! non-interactive modes.
 
+use std::io::{self, Write};
+
 use crate::decoder::DecodeIssue;
 use crate::group_loader::LoadedGroupThreads;
 use crate::state::SessionState;
 
-pub const USAGE: &str = "usage: btrn [host] [port] [--server <name>] [--plaintext] [--group <name>] [--print [--article <number> | --thread-root <number> | --flat]]\n\
+pub const USAGE: &str = "usage: btrn [host] [port] [--server <name>] [--plaintext] [--group <name>] [--print [--article <number> [--raw] | --thread-root <number> | --flat]]\n\
      without --print, btrn opens the newsgroup selector, or with --group that\n\
      group's thread selector; --print prints plain text and exits instead\n\
+     --raw prints the article exactly as the server sent it, with no decoding\n\
      --server chooses a configured server by name or host; the host, port, and\n\
      --plaintext then override that server's settings\n\
      configure servers and optional credentials in ~/.config/btrn/config.toml";
@@ -24,6 +27,8 @@ pub struct Arguments {
     /// `--print`: print plain text and exit instead of opening the
     /// interactive screens.
     pub print: bool,
+    /// `--raw`: print the article's bytes undecoded.
+    pub raw: bool,
     pub group: Option<String>,
     pub article: Option<u64>,
     pub thread_root: Option<u64>,
@@ -42,6 +47,7 @@ impl Arguments {
                 "--plaintext" => parsed.plaintext = true,
                 "--flat" => parsed.flat_overview = true,
                 "--print" => parsed.print = true,
+                "--raw" => parsed.raw = true,
                 "--server" => {
                     if parsed.server.is_some() {
                         return Err("--server may only be specified once".to_owned());
@@ -107,6 +113,12 @@ impl Arguments {
         }
         if self.flat_overview && !self.print {
             return Err("--flat requires --print");
+        }
+        if self.raw && !self.print {
+            return Err("--raw requires --print");
+        }
+        if self.raw && !article {
+            return Err("--raw requires --article");
         }
         if article && !group {
             return Err("--article requires --group");
@@ -225,6 +237,26 @@ pub fn decoding_issues_report(issues: &[DecodeIssue]) -> Vec<String> {
         .collect()
 }
 
+/// Writes an article exactly as fetched: the header lines, a blank line,
+/// and the body lines, each ending in LF. Nothing is decoded or filtered,
+/// so control characters in the article reach `output` unchanged.
+pub fn write_raw_article(
+    output: &mut impl Write,
+    headers: &[Vec<u8>],
+    body: &[Vec<u8>],
+) -> io::Result<()> {
+    for line in headers {
+        output.write_all(line)?;
+        output.write_all(b"\n")?;
+    }
+    output.write_all(b"\n")?;
+    for line in body {
+        output.write_all(line)?;
+        output.write_all(b"\n")?;
+    }
+    output.flush()
+}
+
 /// Server text with control characters replaced by U+FFFD, so it cannot
 /// drive the user's terminal.
 pub(crate) fn printable(text: &str) -> String {
@@ -316,6 +348,28 @@ mod tests {
         let summary = format_thread_summary(&loaded);
         assert!(!summary.contains('\u{1b}') && !summary.contains('\u{7}'));
         assert!(summary.ends_with("1/1 7 red \u{fffd}[31mtext\u{fffd}\n"));
+    }
+
+    #[test]
+    fn raw_article_output_is_the_fetched_bytes_undecoded() {
+        let headers = [
+            b"Subject: =?UTF-8?B?w6l0w6k=?=".to_vec(),
+            b"Content-Transfer-Encoding: base64".to_vec(),
+            b"X-Control: a\x1b[31m\xff".to_vec(),
+        ];
+        let body = [b"aGVsbG8=".to_vec(), Vec::new(), b".dot\tend".to_vec()];
+        let mut output = Vec::new();
+        write_raw_article(&mut output, &headers, &body).unwrap();
+        assert_eq!(
+            output,
+            b"Subject: =?UTF-8?B?w6l0w6k=?=\n\
+              Content-Transfer-Encoding: base64\n\
+              X-Control: a\x1b[31m\xff\n\
+              \n\
+              aGVsbG8=\n\
+              \n\
+              .dot\tend\n"
+        );
     }
 
     fn parse(arguments: &[&str]) -> Result<Arguments, String> {
@@ -442,6 +496,28 @@ mod tests {
             Ok(())
         );
         assert_eq!(check(&["--print", "--group", "g", "--flat"]), Ok(()));
+        assert_eq!(
+            check(&["--group", "g", "--article", "1", "--raw"]),
+            error("--article requires --print")
+        );
+        assert_eq!(check(&["--raw"]), error("--raw requires --print"));
+        assert_eq!(
+            check(&["--print", "--group", "g", "--raw"]),
+            error("--raw requires --article")
+        );
+        assert_eq!(
+            check(&["--print", "--group", "g", "--thread-root", "1", "--raw"]),
+            error("--raw requires --article")
+        );
+        assert_eq!(
+            check(&["--print", "--group", "g", "--flat", "--raw"]),
+            error("--raw requires --article")
+        );
+        assert!(
+            parse(&["--print", "--group", "g", "--article", "1", "--raw"])
+                .unwrap()
+                .raw
+        );
         assert_eq!(check(&["--print"]), Ok(()));
         assert_eq!(check(&["--group", "g"]), Ok(()));
         assert_eq!(check(&[]), Ok(()));

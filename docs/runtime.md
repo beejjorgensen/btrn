@@ -72,7 +72,7 @@ Command-line entry points:
 * Until the first screen opens, interactive mode prints
   [startup progress lines](./screens.md#startup-status--implemented).
 * `--print` prints plain text and exits, as described below. `--article`,
-  `--thread-root`, and `--flat` require `--print`.
+  `--thread-root`, `--flat`, and `--raw` require `--print`.
 * In interactive mode without `--group`, the newsgroup selector starts from the `LIST ACTIVE`
   rows of the newsrc's subscribed groups only (`load_selector_groups` in
   `src/main.rs`, using the named-group listing in
@@ -98,6 +98,14 @@ Command-line entry points:
   only after the output has been flushed successfully, and then saves newsrc
   atomically. Decoding issues go to stderr, with control characters printed
   as U+FFFD, since they can quote article header text.
+* `--print --group <name> --article <number> --raw` prints the article as the
+  server sent it, with nothing decoded, filtered, or wrapped
+  (`write_raw_article` in `src/cli.rs`): every `HEAD` line, a blank line,
+  then every `BODY` line. The only changes are the NNTP layer's
+  dot-unstuffing and LF line endings. Control characters are not replaced,
+  so the output can drive a terminal; pipe it to a file or a pager. Read
+  marking and the newsrc save follow the decoded case. `--raw` requires
+  `--print` and `--article`.
 * `--print --group <name> --thread-root <number>` opens the first unread article in a
   loaded thread, falling back to its first article when all are read. It
   reports an explicit error if the requested root is outside the loaded

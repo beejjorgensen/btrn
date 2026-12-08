@@ -394,7 +394,11 @@ fn run_group(
         arguments.article
     };
     if let Some(article_number) = article_to_present {
-        present_one_article(session, &mut state, config, &group, name, article_number);
+        if arguments.raw {
+            print_raw_article(session, &mut state, config, name, article_number);
+        } else {
+            present_one_article(session, &mut state, config, &group, name, article_number);
+        }
         return;
     }
     let loaded = load_threads(session, &mut state, &group, config, name);
@@ -443,6 +447,34 @@ fn present_one_article(
         fail(error);
     }
     drop(stdout);
+    save_newsrc(state, config).unwrap_or_else(|message| fail(message));
+}
+
+/// Fetches one article and prints its bytes undecoded (`--raw`), then
+/// records it as read once the output has been flushed.
+fn print_raw_article(
+    session: &mut NntpSession,
+    state: &mut SessionState,
+    config: &config::Config,
+    name: &str,
+    article_number: u64,
+) {
+    let fetch = |session: &mut NntpSession| {
+        Ok::<_, nntp::ArticleError>((
+            session.article_headers(article_number)?,
+            session.article_body(article_number)?,
+        ))
+    };
+    let (headers, body) = fetch(session)
+        .unwrap_or_else(|error| fail(format_args!("article {article_number} failed: {error}")));
+    let mut stdout = io::stdout().lock();
+    if let Err(error) = cli::write_raw_article(&mut stdout, &headers, &body) {
+        fail(format_args!("could not print article: {error}"));
+    }
+    drop(stdout);
+    if let Err(error) = state.mark_article_read(name, article_number) {
+        fail(format_args!("could not update article read state: {error}"));
+    }
     save_newsrc(state, config).unwrap_or_else(|message| fail(message));
 }
 
