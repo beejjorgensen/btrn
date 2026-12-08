@@ -97,37 +97,60 @@ pub fn decode_header_value(name: &[u8], value: &[u8]) -> (String, Vec<DecodeIssu
 /// undefined stay as they are, for the display sanitizer.
 fn repair_c1_as_cp1252(text: &str) -> String {
     text.chars()
-        .map(|character| match character {
-            '\u{80}' => '€',
-            '\u{82}' => '‚',
-            '\u{83}' => 'ƒ',
-            '\u{84}' => '„',
-            '\u{85}' => '…',
-            '\u{86}' => '†',
-            '\u{87}' => '‡',
-            '\u{88}' => 'ˆ',
-            '\u{89}' => '‰',
-            '\u{8a}' => 'Š',
-            '\u{8b}' => '‹',
-            '\u{8c}' => 'Œ',
-            '\u{8e}' => 'Ž',
-            '\u{91}' => '‘',
-            '\u{92}' => '’',
-            '\u{93}' => '“',
-            '\u{94}' => '”',
-            '\u{95}' => '•',
-            '\u{96}' => '–',
-            '\u{97}' => '—',
-            '\u{98}' => '˜',
-            '\u{99}' => '™',
-            '\u{9a}' => 'š',
-            '\u{9b}' => '›',
-            '\u{9c}' => 'œ',
-            '\u{9e}' => 'ž',
-            '\u{9f}' => 'Ÿ',
-            other => other,
-        })
+        .map(|character| cp1252_c1(u32::from(character)).unwrap_or(character))
         .collect()
+}
+
+/// The Windows-1252 character for a code in 0x80-0x9F, or `None` for any other
+/// code and for the five slots cp1252 leaves undefined. Only this range is
+/// reinterpreted; this is not a general cp1252 decoder.
+fn cp1252_c1(code: u32) -> Option<char> {
+    Some(match code {
+        0x80 => '€',
+        0x82 => '‚',
+        0x83 => 'ƒ',
+        0x84 => '„',
+        0x85 => '…',
+        0x86 => '†',
+        0x87 => '‡',
+        0x88 => 'ˆ',
+        0x89 => '‰',
+        0x8a => 'Š',
+        0x8b => '‹',
+        0x8c => 'Œ',
+        0x8e => 'Ž',
+        0x91 => '‘',
+        0x92 => '’',
+        0x93 => '“',
+        0x94 => '”',
+        0x95 => '•',
+        0x96 => '–',
+        0x97 => '—',
+        0x98 => '˜',
+        0x99 => '™',
+        0x9a => 'š',
+        0x9b => '›',
+        0x9c => 'œ',
+        0x9e => 'ž',
+        0x9f => 'Ÿ',
+        _ => return None,
+    })
+}
+
+/// UTF-8 text in which each byte that is not part of a valid UTF-8 sequence
+/// becomes its cp1252 character when it is a defined 0x80-0x9F slot, and
+/// U+FFFD otherwise. Also reports whether any invalid byte was seen.
+fn decode_utf8_with_cp1252_c1(bytes: &[u8]) -> (String, bool) {
+    let mut output = String::with_capacity(bytes.len());
+    let mut had_invalid = false;
+    for chunk in bytes.utf8_chunks() {
+        output.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            had_invalid = true;
+            output.push(cp1252_c1(u32::from(*byte)).unwrap_or('\u{fffd}'));
+        }
+    }
+    (output, had_invalid)
 }
 
 fn decode_entity(
@@ -189,7 +212,7 @@ fn decode_entity(
         .get("charset")
         .map(String::as_str)
         .unwrap_or("us-ascii");
-    let text = decode_charset(&decoded_bytes, charset, issues);
+    let text = repair_c1_as_cp1252(&decode_charset(&decoded_bytes, charset, issues));
     let text = normalize_line_endings(&text);
     Some(text)
 }
@@ -280,14 +303,23 @@ fn decode_charset(bytes: &[u8], label: &str, issues: &mut Vec<DecodeIssue>) -> S
                 label: label.to_owned(),
             });
         }
-        return decode_utf8(bytes);
+        return decode_utf8_with_cp1252_c1(bytes).0;
     }
     let Some(encoding) = Encoding::for_label(label.trim().as_bytes()) else {
         issues.push(DecodeIssue::UnsupportedCharset {
             label: label.to_owned(),
         });
-        return decode_utf8(bytes);
+        return decode_utf8_with_cp1252_c1(bytes).0;
     };
+    if encoding == UTF_8 {
+        let (decoded, had_invalid) = decode_utf8_with_cp1252_c1(bytes);
+        if had_invalid {
+            issues.push(DecodeIssue::InvalidCharsetData {
+                label: label.to_owned(),
+            });
+        }
+        return decoded;
+    }
     let (decoded, _, had_errors) = encoding.decode(bytes);
     if had_errors {
         issues.push(DecodeIssue::InvalidCharsetData {
@@ -314,7 +346,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
             previous_was_encoded = false;
             continue;
         }
-        output.push_str(&decode_utf8(literal));
+        output.push_str(&decode_utf8_with_cp1252_c1(literal).0);
         let Some((end, charset, encoding, encoded)) = token else {
             // Keep the `=?` as text and look for later encoded words.
             issues.push(DecodeIssue::MalformedEncodedWord {
@@ -338,7 +370,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
                         issues.push(DecodeIssue::MalformedEncodedWord {
                             header: header.clone(),
                         });
-                        output.push_str(&decode_utf8(&value[start..end]));
+                        output.push_str(&decode_utf8_with_cp1252_c1(&value[start..end]).0);
                         cursor = end;
                         previous_was_encoded = false;
                         continue;
@@ -351,7 +383,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
                     issues.push(DecodeIssue::MalformedEncodedWord {
                         header: header.clone(),
                     });
-                    output.push_str(&decode_utf8(&value[start..end]));
+                    output.push_str(&decode_utf8_with_cp1252_c1(&value[start..end]).0);
                     cursor = end;
                     previous_was_encoded = false;
                     continue;
@@ -361,7 +393,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
                 issues.push(DecodeIssue::MalformedEncodedWord {
                     header: header.clone(),
                 });
-                output.push_str(&decode_utf8(&value[start..end]));
+                output.push_str(&decode_utf8_with_cp1252_c1(&value[start..end]).0);
                 cursor = end;
                 previous_was_encoded = false;
                 continue;
@@ -373,7 +405,15 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
                     label: "us-ascii".to_owned(),
                 });
             }
-            decode_utf8(&bytes)
+            decode_utf8_with_cp1252_c1(&bytes).0
+        } else if Encoding::for_label(charset) == Some(UTF_8) {
+            let (decoded, had_invalid) = decode_utf8_with_cp1252_c1(&bytes);
+            if had_invalid {
+                issues.push(DecodeIssue::InvalidCharsetData {
+                    label: String::from_utf8_lossy(charset).into_owned(),
+                });
+            }
+            decoded
         } else if let Some(encoding) = Encoding::for_label(charset) {
             let (decoded, _, had_errors) = encoding.decode(&bytes);
             if had_errors {
@@ -387,7 +427,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
             issues.push(DecodeIssue::UnsupportedCharset {
                 label: label.clone(),
             });
-            output.push_str(&decode_utf8(&value[start..end]));
+            output.push_str(&decode_utf8_with_cp1252_c1(&value[start..end]).0);
             cursor = end;
             previous_was_encoded = false;
             continue;
@@ -396,7 +436,7 @@ fn decode_encoded_words(header_name: &[u8], value: &[u8], issues: &mut Vec<Decod
         cursor = end;
         previous_was_encoded = true;
     }
-    output.push_str(&decode_utf8(&value[cursor..]));
+    output.push_str(&decode_utf8_with_cp1252_c1(&value[cursor..]).0);
     output
 }
 
@@ -838,6 +878,87 @@ mod tests {
         let (value, _) = decode_header_value(b"Subject", b"=?UTF-8?Q?a=C2=81b?=");
         assert_eq!(value, "a\u{81}b");
         assert_eq!(crate::cli::printable(&value), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn repairs_raw_cp1252_bytes_in_an_unencoded_subject() {
+        let (value, issues) = decode_header_value(
+            b"Subject",
+            b"Re: \x93The end of software secrecy is almost upon us\"",
+        );
+        assert_eq!(
+            value,
+            "Re: \u{201c}The end of software secrecy is almost upon us\""
+        );
+        assert!(issues.is_empty());
+
+        let (value, _) = decode_header_value(b"Subject", b"caf\xc3\xa9 \x93x\x94");
+        assert_eq!(value, "caf\u{e9} \u{201c}x\u{201d}");
+    }
+
+    #[test]
+    fn only_cp1252_c1_bytes_are_reinterpreted_in_headers() {
+        // 0xE9 is cp1252 `é`, but only 0x80-0x9F is repaired.
+        let (value, _) = decode_header_value(b"Subject", b"caf\xe9");
+        assert_eq!(value, "caf\u{fffd}");
+        let (value, _) = decode_header_value(b"Subject", b"a\x81b");
+        assert_eq!(value, "a\u{fffd}b");
+    }
+
+    #[test]
+    fn repairs_raw_cp1252_bytes_inside_a_utf8_encoded_word() {
+        let (value, issues) = decode_header_value(b"Subject", b"=?UTF-8?Q?=93x=94?=");
+        assert_eq!(value, "\u{201c}x\u{201d}");
+        assert_eq!(
+            issues,
+            vec![DecodeIssue::InvalidCharsetData {
+                label: "UTF-8".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn utf8_with_cp1252_c1_keeps_valid_sequences() {
+        assert_eq!(
+            decode_utf8_with_cp1252_c1("plain \u{201c}ok\u{201d} 日本".as_bytes()),
+            ("plain \u{201c}ok\u{201d} 日本".to_owned(), false)
+        );
+        // 0x93 is a continuation byte inside U+2013's encoding E2 80 93.
+        assert_eq!(
+            decode_utf8_with_cp1252_c1(b"\xe2\x80\x93"),
+            ("\u{2013}".to_owned(), false)
+        );
+        // A truncated sequence: each stray byte is judged on its own.
+        assert_eq!(
+            decode_utf8_with_cp1252_c1(b"\xe2\x93x"),
+            ("\u{fffd}\u{201c}x".to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn repairs_cp1252_punctuation_in_bodies() {
+        let undeclared = decode_article(&article(&[], b"\x93quoted\x94 \x97 dash"));
+        assert_eq!(undeclared.body, "\u{201c}quoted\u{201d} \u{2014} dash");
+        assert_eq!(
+            undeclared.issues,
+            vec![DecodeIssue::InvalidCharsetData {
+                label: "us-ascii".to_owned()
+            }]
+        );
+
+        let raw_in_utf8 = decode_article(&article(
+            &[(b"Content-Type", b"text/plain; charset=utf-8")],
+            b"\x93x\x94",
+        ));
+        assert_eq!(raw_in_utf8.body, "\u{201c}x\u{201d}");
+        assert_eq!(raw_in_utf8.issues.len(), 1);
+
+        let widened = decode_article(&article(
+            &[(b"Content-Type", b"text/plain; charset=utf-8")],
+            b"\xc2\x93x\xc2\x94",
+        ));
+        assert_eq!(widened.body, "\u{201c}x\u{201d}");
+        assert!(widened.issues.is_empty());
     }
 
     #[test]

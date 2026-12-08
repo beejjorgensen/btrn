@@ -356,8 +356,14 @@ mod tests {
             b"Subject: =?UTF-8?B?w6l0w6k=?=".to_vec(),
             b"Content-Transfer-Encoding: base64".to_vec(),
             b"X-Control: a\x1b[31m\xff".to_vec(),
+            b"X-Cp1252: Re: \x93The end\x94".to_vec(),
         ];
-        let body = [b"aGVsbG8=".to_vec(), Vec::new(), b".dot\tend".to_vec()];
+        let body = [
+            b"aGVsbG8=".to_vec(),
+            Vec::new(),
+            b".dot\tend".to_vec(),
+            b"\x93quoted\x94 \xc2\x93".to_vec(),
+        ];
         let mut output = Vec::new();
         write_raw_article(&mut output, &headers, &body).unwrap();
         assert_eq!(
@@ -365,10 +371,12 @@ mod tests {
             b"Subject: =?UTF-8?B?w6l0w6k=?=\n\
               Content-Transfer-Encoding: base64\n\
               X-Control: a\x1b[31m\xff\n\
+              X-Cp1252: Re: \x93The end\x94\n\
               \n\
               aGVsbG8=\n\
               \n\
-              .dot\tend\n"
+              .dot\tend\n\
+              \x93quoted\x94 \xc2\x93\n"
         );
     }
 

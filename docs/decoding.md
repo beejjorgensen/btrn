@@ -41,3 +41,12 @@ Windows-1252 characters (U+0093 becomes `“`). Some clients encode cp1252 text
 as if it were Latin-1. The five slots cp1252 leaves undefined (U+0081, U+008D,
 U+008F, U+0090, U+009D) stay unchanged and are shown as U+FFFD like other
 control characters. MIME-control and message-ID headers are not remapped.
+Raw bytes 0x80–0x9F that are not part of a valid UTF-8 sequence must also map
+to their Windows-1252 characters. This applies to unencoded display-header text,
+to encoded words labeled UTF-8 or us-ascii, and to bodies whose charset is
+us-ascii (the default), UTF-8, or unsupported. `decode_utf8_with_cp1252_c1`
+does this, and `decode_entity` also applies the U+0080–U+009F mapping to
+decoded bodies. The existing `InvalidCharsetData` diagnostics are still
+reported. Only the 0x80–0x9F range is reinterpreted. Other invalid bytes, such
+as a stray cp1252 `é` (0xE9), still become U+FFFD; this is not a general
+Windows-1252 fallback.
